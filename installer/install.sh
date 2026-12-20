@@ -161,9 +161,15 @@ preflight() {
   mem_mb="$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
   disk_gb="$(df -Pk / | awk 'NR==2 {printf "%d", $4/1024/1024}' 2>/dev/null || echo 0)"
   log "Resources: ${cpus} vCPU, ${mem_mb} MB RAM, ${disk_gb} GB free on /"
-  if [ "$cpus" -lt 2 ] || [ "$mem_mb" -lt 3500 ] || [ "$disk_gb" -lt 15 ]; then
-    if [ "$FORCE" = "1" ]; then warn "Below recommended resources (2 vCPU, 4 GB RAM, 20 GB disk)."
-    else die "Insufficient resources: recommended minimum is 2 vCPU, 4 GB RAM and 20 GB free disk. Use --force to override."; fi
+  # Hard minimum (the control plane only runs PostgreSQL, Redis, the API and the
+  # dashboard; builds and databases run on worker nodes). The recommended sizing
+  # is 2 vCPU / 4 GB RAM / 20 GB free disk; hosts between the hard minimum and
+  # the recommendation only get a warning.
+  if [ "$cpus" -lt 2 ] || [ "$mem_mb" -lt 1800 ] || [ "$disk_gb" -lt 8 ]; then
+    if [ "$FORCE" = "1" ]; then warn "Very low resources for a control-plane host (hard minimum: 2 vCPU, 2 GB RAM, 8 GB free disk)."
+    else die "Insufficient resources: need at least 2 vCPU, 2 GB RAM and 8 GB free disk (recommended: 2 vCPU, 4 GB RAM, 20 GB free disk). Use --force to override."; fi
+  elif [ "$cpus" -lt 2 ] || [ "$mem_mb" -lt 3500 ] || [ "$disk_gb" -lt 20 ]; then
+    warn "Below the recommended sizing (2 vCPU, 4 GB RAM, 20 GB free disk) — continuing; keep builds and databases on worker nodes and add disk space if you plan to store many backups locally."
   fi
 
   if [ -f "$ENV_FILE" ]; then
