@@ -223,6 +223,20 @@ paths:
                   cert_expires_at: { type: string, format: date-time }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /agent/download/{arch}:
+    get:
+      tags: [Public]
+      summary: Download the worker agent binary bundled in this API build (used by /node.sh)
+      security: []
+      parameters:
+        - { name: arch, in: path, required: true, schema: { type: string, enum: [amd64, arm64] } }
+      responses:
+        '200':
+          description: Linux agent binary
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
   /agent/artifacts/{appID}:
     get:
       tags: [Public]

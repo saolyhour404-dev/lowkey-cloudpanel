@@ -59,8 +59,9 @@ Options:
   --enroll CODE           Short-lived single-use enrollment code
   --enroll-file PATH      Read the enrollment code from a file instead of argv
   --agent-binary PATH|URL Optional local path or URL to the lowkey-agent binary
-  --agent-url URL         Download URL for lowkey-agent (default:
-                          <control-plane>/downloads/lowkey-agent-linux-<arch>)
+  --agent-url URL         Download URL for lowkey-agent (default: the agent
+                          binary bundled in the control plane:
+                          <control-plane>/api/v1/agent/download/<arch>)
   --agent-sha256 HEX      Expected SHA-256 of the agent binary
   --agent-port PORT       Loopback mTLS status listener port (default 9443)
   --caddy-image IMAGE     Reverse proxy image (default caddy:2.8-alpine)
@@ -264,7 +265,7 @@ resolve_agent_binary() {
   TMP_DIR="$(mktemp -d /tmp/lowkey-node-install.XXXXXX)"
   chmod 0700 "$TMP_DIR"
   local dest="$INSTALL_BIN/lowkey-agent" src="" candidate
-  local default_url="${CONTROL_PLANE}/downloads/lowkey-agent-linux-${ARCH}"
+  local default_url="${CONTROL_PLANE}/api/v1/agent/download/${ARCH}"
   local url="${AGENT_URL:-$default_url}"
 
   if [ -n "$AGENT_BINARY" ]; then
@@ -289,8 +290,10 @@ resolve_agent_binary() {
     log "Downloading agent binary from $url"
     if ! curl -fsSL --retry 3 --max-time 120 "$url" -o "$TMP_DIR/lowkey-agent"; then
       die "Could not download the agent binary from $url.
-         Host the binary there (for example: lowkey-agent-linux-${ARCH} from a release bundle)
-         or pass --agent-binary /path/to/lowkey-agent."
+         The control plane serves its bundled agent at /api/v1/agent/download/${ARCH}
+         (available in L0wkey Cloudpanel 0.1.1 and newer). For older control planes,
+         download lowkey-agent-linux-${ARCH} from the release bundle and pass
+         --agent-binary /path/to/lowkey-agent-linux-${ARCH} (or --agent-url https://...)."
     fi
     src="$TMP_DIR/lowkey-agent"
   fi

@@ -72,12 +72,17 @@ rm -rf "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR/installer"
 
 # 1. Go binaries
-echo "==> Building Go binaries (lowkey-api, lowkey-agent, lowkey)"
+echo "==> Building Go binaries (lowkey-agent, lowkey-api, lowkey)"
 API_LDFLAGS="-s -w -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.Version=${VERSION} -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.Commit=${COMMIT} -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.BuildDate=${BUILD_DATE} -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.Channel=${CHANNEL}"
 APP_LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
 export CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH"
-( cd services/api && go build -trimpath -ldflags "$API_LDFLAGS" -o "../../$RELEASE_DIR/lowkey-api" ./cmd/lowkey-api )
+# The agent is built first: its binary is embedded into lowkey-api so worker
+# nodes can download it from /api/v1/agent/download/{arch} (the /node.sh command).
 ( cd services/agent && go build -trimpath -ldflags "$APP_LDFLAGS" -o "../../$RELEASE_DIR/lowkey-agent" ./cmd/lowkey-agent )
+mkdir -p services/api/internal/downloads/files
+rm -f services/api/internal/downloads/files/lowkey-agent-linux-*
+cp "$RELEASE_DIR/lowkey-agent" "services/api/internal/downloads/files/lowkey-agent-linux-${ARCH}"
+( cd services/api && go build -trimpath -ldflags "$API_LDFLAGS" -o "../../$RELEASE_DIR/lowkey-api" ./cmd/lowkey-api )
 ( cd cli/lowkey && go build -trimpath -ldflags "$APP_LDFLAGS" -o "../../$RELEASE_DIR/lowkey" . )
 chmod 0755 "$RELEASE_DIR/lowkey-api" "$RELEASE_DIR/lowkey-agent" "$RELEASE_DIR/lowkey"
 

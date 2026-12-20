@@ -50,9 +50,11 @@ sync-installers:
 	bash scripts/sync-installers.sh
 
 build-linux: sync-installers
-	mkdir -p bin/linux
-	cd services/api && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(API_LDFLAGS)" -o ../../bin/linux/lowkey-api ./cmd/lowkey-api
+	mkdir -p bin/linux services/api/internal/downloads/files
+	# Build the agent first and embed it into the API so /node.sh can download it.
 	cd services/agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(APP_LDFLAGS)" -o ../../bin/linux/lowkey-agent ./cmd/lowkey-agent
+	cp bin/linux/lowkey-agent services/api/internal/downloads/files/lowkey-agent-linux-amd64
+	cd services/api && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(API_LDFLAGS)" -o ../../bin/linux/lowkey-api ./cmd/lowkey-api
 	cd cli/lowkey && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(APP_LDFLAGS)" -o ../../bin/linux/lowkey .
 
 build-web:

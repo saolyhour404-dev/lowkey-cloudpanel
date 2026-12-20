@@ -153,7 +153,7 @@ The node installer (`installer/install-node.sh`, served as `/node.sh`):
 1. Verifies Ubuntu 22.04/24.04 and CPU architecture.
 2. Checks CPU, RAM, disk, network connectivity to the control plane (`/api/v1/healthz`) and loopback port availability.
 3. Installs Docker Engine (official repository, distro `docker.io` fallback), Buildx, Compose plugin, UFW, git, curl, openssl, jq, and creates the `lowkey` deploy user plus `/opt/lowkey/{data/{volumes,databases,caddy},backups,builds}`.
-4. Resolves the `lowkey-agent` binary: `--agent-binary <path|url>` first, then files next to the script (`lowkey-agent-linux-<arch>`, `lowkey-agent`), then a download from `<control-plane>/downloads/lowkey-agent-linux-<arch>` (override with `--agent-url`). Host the binary at that URL (for example from your release bundle) or pass `--agent-binary`. Optional `--agent-sha256 <hex>` verifies the checksum.
+4. Resolves the `lowkey-agent` binary: `--agent-binary <path|url>` first, then files next to the script (`lowkey-agent-linux-<arch>`, `lowkey-agent`), then the agent bundled in the control plane at `<control-plane>/api/v1/agent/download/<arch>` (override with `--agent-url`). Release builds embed `lowkey-agent` into `lowkey-api` for exactly this purpose (v0.1.1+). Optional `--agent-sha256 <hex>` verifies the checksum.
 5. Installs the agent into `/opt/lowkey/bin/` and writes `/etc/systemd/system/lowkey-agent.service`.
 6. Runs `lowkey-agent enroll`: the agent generates an ECDSA keypair + CSR locally and
    exchanges the enrollment code at `POST /api/v1/agent/enroll` for a signed node

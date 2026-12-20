@@ -47,6 +47,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/auth/login", s.handleLogin)
 	v1.POST("/auth/login/2fa", s.handleLogin2FA)
 	v1.POST("/agent/enroll", s.handleAgentEnroll)
+	v1.GET("/agent/download/:arch", s.handleAgentDownload)
 	v1.GET("/agent/artifacts/:appID", s.handleAgentArtifact)
 	v1.POST("/webhooks/github", s.handleGitHubWebhook)
 	v1.GET("/integrations/github/callback", s.handleGitHubCallback)

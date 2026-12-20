@@ -298,7 +298,7 @@ The full list with request/response schemas is in `openapi.yaml`; the router is
 
 | Group | Highlights |
 |-------|-----------|
-| Public | `/healthz`, `/openapi.yaml`, `/auth/setup*`, `/auth/login*`, `/agent/enroll`, `/agent/artifacts/{appID}`, `/webhooks/github`, `/integrations/github/callback` |
+| Public | `/healthz`, `/openapi.yaml`, `/auth/setup*`, `/auth/login*`, `/agent/enroll`, `/agent/download/{arch}`, `/agent/artifacts/{appID}`, `/webhooks/github`, `/integrations/github/callback` |
 | Auth & account | `/auth/me`, `/auth/profile`, `/auth/password`, `/auth/2fa/{setup,enable,disable}`, `/auth/sessions*`, `/auth/api-tokens*` |
 | System | `/dashboard/summary`, `/monitoring/series`, `/monitoring/overview`, `/search`, `/activity`, `/notifications*`, `/system/info`, `/system/check-updates`, `/settings`, `/administrators*` |
 | Projects | `/projects*`, `/projects/{id}/environments` |
