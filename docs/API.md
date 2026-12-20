@@ -125,9 +125,14 @@ curl -s -X POST https://panel.example.com/api/v1/nodes/<node-id>/enrollment-toke
 ```
 
 The agent generates an ECDSA P-256 keypair locally, sends a CSR to `POST /agent/enroll`, and receives
-a client certificate (CN = node ID, `ExtKeyUsageClientAuth`, signed by the platform CA). It then dials
-`wss://<panel>:8443/agent/v1/connect` with mTLS (TLS 1.3). The gateway looks up the presented serial
-in `node_credentials` and rejects missing/revoked/expired certificates.
+a client certificate (CN = node ID, `ExtKeyUsageClientAuth`, signed by the platform CA) plus the
+`gateway_url`. The enrollment response derives `gateway_url` from the web domain the agent reached the
+panel on (request `Host` / `X-Forwarded-Host`), extending the gateway TLS certificate to cover that
+domain when needed, so node installs keep working even if the panel's configured public URL still
+names an older domain. The generated node install command is likewise built from the domain the
+administrator is browsing. The agent then dials `wss://<panel>:8443/agent/v1/connect` with mTLS
+(TLS 1.3). The gateway looks up the presented serial in `node_credentials` and rejects
+missing/revoked/expired certificates.
 
 ### Deploy an application
 

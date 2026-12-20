@@ -167,6 +167,12 @@ The node installer (`installer/install-node.sh`, served as `/node.sh`):
    node appears **Online** in the dashboard.
 10. The agent pulls and starts the `lowkey-caddy` reverse-proxy container on first use.
 
+The node install command and the `gateway_url` written to the agent's config are derived from the
+web domain you use to open the panel (auto-detected from the request host, with `LOWKEY_PUBLIC_URL`
+as fallback), and the control plane extends its gateway TLS certificate to cover that domain during
+enrollment. Changing the panel's domain therefore does not require hand-editing agent configs —
+generate a fresh enrollment command in the dashboard and re-run it on the node.
+
 Agent config (`/etc/lowkey/agent/config.json`):
 
 ```json

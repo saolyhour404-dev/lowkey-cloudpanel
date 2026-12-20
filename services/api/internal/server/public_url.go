@@ -1,6 +1,8 @@
 package server
 
 import (
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -53,4 +55,60 @@ func (s *Server) publicBaseURL(c *gin.Context) string {
 		return fallback
 	}
 	return scheme + "://" + host
+}
+
+// gatewayURLForHost builds the agent gateway URL for hostname, keeping the
+// configured gateway scheme (wss/ws) and port.
+func (s *Server) gatewayURLForHost(hostname string) string {
+	scheme := "wss"
+	port := ""
+	if u, err := url.Parse(s.cfg.GatewayPublicURL); err == nil {
+		if u.Scheme == "ws" || u.Scheme == "wss" {
+			scheme = u.Scheme
+		}
+		port = u.Port()
+	}
+	if port == "" {
+		if _, p, err := net.SplitHostPort(s.cfg.GatewayAddr); err == nil {
+			port = p
+		}
+	}
+	hostPort := hostname
+	if port != "" {
+		hostPort = net.JoinHostPort(hostname, port)
+	}
+	return scheme + "://" + hostPort + "/agent/v1/connect"
+}
+
+// agentGatewayURL returns the mTLS gateway URL handed to a node during
+// enrollment. When the agent reached the panel through the current web domain
+// (request Host / X-Forwarded-Host) and that differs from the configured
+// gateway host, the request's domain is used and the gateway certificate is
+// extended to cover it (see gateway.EnsureHost). This keeps node enrollment
+// working after the panel's domain changes, even before LOWKEY_PUBLIC_URL or
+// LOWKEY_AGENT_GATEWAY_HOST is updated. Falls back to GatewayPublicURL when the
+// request host is the configured gateway host, is an internal address the
+// gateway certificate cannot cover, or re-issuing fails.
+func (s *Server) agentGatewayURL(c *gin.Context) string {
+	fallback := s.cfg.GatewayPublicURL
+	base := s.publicBaseURL(c)
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return fallback
+	}
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" || hostname == strings.ToLower(s.cfg.GatewayHost) {
+		return fallback
+	}
+	// Localhost/loopback requests only occur in development; keep the configured URL.
+	if hostname == "localhost" {
+		return fallback
+	}
+	if ip := net.ParseIP(hostname); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return fallback
+	}
+	if s.gw == nil || !s.gw.EnsureHost(hostname) {
+		return fallback
+	}
+	return s.gatewayURLForHost(hostname)
 }

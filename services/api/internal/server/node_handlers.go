@@ -677,8 +677,11 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 	_ = s.st.UpdateNodeEnrollmentInfo(ctx, tok.NodeID, req.Hostname, req.OSInfo, req.Arch, req.AgentVersion)
 	_ = s.st.InsertLog(ctx, "agent", "info", &tok.NodeID, nil, "node enrolled from "+c.ClientIP()+" (serial "+serial[:minInt(12, len(serial))]+")", nil)
 	s.auditSystem(ctx, "agent.enrolled", "node", tok.NodeID, "agent", "node:"+req.Hostname, map[string]any{"ip": c.ClientIP(), "serial": serial})
+	// Point the agent at the current web domain's gateway (auto-detected from
+	// this enrollment request) rather than a possibly stale configured domain.
+	gatewayURL := s.agentGatewayURL(c)
 	c.JSON(http.StatusOK, protocol.EnrollResponse{
-		NodeID: tok.NodeID, CertificatePEM: certPEM, CAPEM: string(s.ca.CertPEM), GatewayURL: s.cfg.GatewayPublicURL, CertExpiresAt: expires,
+		NodeID: tok.NodeID, CertificatePEM: certPEM, CAPEM: string(s.ca.CertPEM), GatewayURL: gatewayURL, CertExpiresAt: expires,
 	})
 }
 

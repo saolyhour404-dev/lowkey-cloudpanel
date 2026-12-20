@@ -52,7 +52,10 @@ type Gateway struct {
 	onEvent      EventHandler
 	certRotator  CertRotator
 
-	server  *http.Server
+	server *http.Server
+	// gwMu guards tlsCert, which can be re-issued at runtime by EnsureHost so
+	// the gateway certificate also covers the current panel web domain.
+	gwMu    sync.Mutex
 	tlsCert tls.Certificate
 }
 
@@ -88,16 +91,21 @@ func (g *Gateway) Start() error {
 			gwCert.Leaf = leaf
 		}
 	}
+	g.gwMu.Lock()
 	g.tlsCert = gwCert
+	g.gwMu.Unlock()
 
 	pool := x509.NewCertPool()
 	pool.AddCert(g.ca.Cert)
 
 	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{gwCert},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    pool,
+		MinVersion: tls.VersionTLS13,
+		// GetCertificate (rather than a static Certificates slice) lets
+		// EnsureHost swap in a re-issued certificate covering the panel's
+		// current web domain for new handshakes without restarting the listener.
+		GetCertificate: g.currentCertificate,
+		ClientAuth:     tls.RequireAndVerifyClientCert,
+		ClientCAs:      pool,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
 				return errors.New("client certificate required")
