@@ -25,8 +25,8 @@ import (
 // GitHub integration
 // ---------------------------------------------------------------------------
 
-func (s *Server) githubWebhookURL() string {
-	return strings.TrimRight(s.cfg.PublicURL, "/") + "/api/v1/webhooks/github"
+func (s *Server) githubWebhookURL(c *gin.Context) string {
+	return s.publicBaseURL(c) + "/api/v1/webhooks/github"
 }
 
 // GET /api/v1/integrations/github
@@ -34,7 +34,7 @@ func (s *Server) handleGetGitHubIntegration(c *gin.Context) {
 	ctx := c.Request.Context()
 	cfg, sec, err := s.o.GetGitHubIntegration(ctx)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"configured": false, "webhook_url": s.githubWebhookURL()})
+		c.JSON(http.StatusOK, gin.H{"configured": false, "webhook_url": s.githubWebhookURL(c)})
 		return
 	}
 	var installURL string
@@ -47,8 +47,8 @@ func (s *Server) handleGetGitHubIntegration(c *gin.Context) {
 		"secrets_configured": gin.H{"client_secret": sec.ClientSecret != "", "private_key": sec.PrivateKey != "", "webhook_secret": sec.WebhookSecret != ""},
 		"installed":          cfg.InstallationID != 0,
 		"install_url":        installURL,
-		"webhook_url":        s.githubWebhookURL(),
-		"callback_url":       strings.TrimRight(s.cfg.PublicURL, "/") + "/api/v1/integrations/github/callback",
+		"webhook_url":        s.githubWebhookURL(c),
+		"callback_url":       s.publicBaseURL(c) + "/api/v1/integrations/github/callback",
 	})
 }
 
@@ -142,7 +142,7 @@ func (s *Server) handleGitHubInstallURL(c *gin.Context) {
 // GET /api/v1/integrations/github/callback
 func (s *Server) handleGitHubCallback(c *gin.Context) {
 	redirect := func(query string) {
-		c.Redirect(http.StatusFound, strings.TrimRight(s.cfg.PublicURL, "/")+"/github?"+query)
+		c.Redirect(http.StatusFound, s.publicBaseURL(c)+"/github?"+query)
 	}
 	if !s.o.VerifyGitHubState(c.Query("state")) {
 		redirect("error=" + url.QueryEscape("Invalid or expired installation state. Start the installation again."))

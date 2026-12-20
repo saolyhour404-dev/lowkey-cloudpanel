@@ -300,15 +300,19 @@ func (s *Server) handleCreateEnrollmentToken(c *gin.Context) {
 		return
 	}
 	settings := s.o.GetSettings(ctx)
-	scriptBase := strings.TrimRight(s.cfg.PublicURL, "/")
+	// Auto-detect the panel URL from the web domain the administrator is using
+	// (request Host / X-Forwarded-* headers) so node commands always point at the
+	// current domain, even if LOWKEY_PUBLIC_URL was not updated.
+	controlPlane := s.publicBaseURL(c)
+	scriptBase := controlPlane
 	if settings.InstallerDomain != "" {
 		scriptBase = "https://" + strings.TrimPrefix(strings.TrimPrefix(settings.InstallerDomain, "https://"), "http://")
 	}
-	cmd := fmt.Sprintf("curl -fsSL %s/node.sh | sudo bash -s -- --control-plane %s --enroll %s", scriptBase, s.cfg.PublicURL, full)
-	s.audit(c, "node.enrollment_token_created", "node", node.ID, map[string]any{"expires_at": tok.ExpiresAt})
+	cmd := fmt.Sprintf("curl -fsSL %s/node.sh | sudo bash -s -- --control-plane %s --enroll %s", scriptBase, controlPlane, full)
+	s.audit(c, "node.enrollment_token_created", "node", node.ID, map[string]any{"expires_at": tok.ExpiresAt, "control_plane_url": controlPlane})
 	c.JSON(http.StatusCreated, gin.H{
 		"token": full, "token_prefix": prefix, "expires_at": tok.ExpiresAt, "ttl_seconds": int(s.cfg.EnrollmentTTL.Seconds()),
-		"install_command": cmd, "control_plane_url": s.cfg.PublicURL,
+		"install_command": cmd, "control_plane_url": controlPlane,
 		"note": "This single-use code is shown only once and expires automatically. It is exchanged for a node certificate during installation.",
 	})
 }
