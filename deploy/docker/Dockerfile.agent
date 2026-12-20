@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1
+# L0wkey Cloudpanel worker agent image (optional — the recommended node setup is
+# the systemd installer at /node.sh). The agent needs the host Docker socket and
+# host data paths; run with --network host and mount /var/run/docker.sock plus
+# /opt/lowkey and /etc/lowkey when you containerize it.
+# Build context: repository root.
+
+FROM golang:1.26-bookworm AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOOS=linux
+COPY go.work go.work.sum* ./
+COPY pkg/protocol ./pkg/protocol
+COPY services/agent ./services/agent
+ARG VERSION=0.1.0
+ARG COMMIT=docker
+ARG BUILD_DATE=unknown
+RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
+      -o /out/lowkey-agent ./services/agent/cmd/lowkey-agent
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git docker.io docker-compose-v2 curl tini \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/lowkey-agent /usr/local/bin/lowkey-agent
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/lowkey-agent"]
+CMD ["run", "--config", "/etc/lowkey/agent/config.json"]

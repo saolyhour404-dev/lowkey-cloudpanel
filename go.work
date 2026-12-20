@@ -1,0 +1,8 @@
+go 1.26.0
+
+use (
+	./cli/lowkey
+	./pkg/protocol
+	./services/agent
+	./services/api
+)

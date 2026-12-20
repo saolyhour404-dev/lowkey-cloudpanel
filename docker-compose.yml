@@ -1,0 +1,127 @@
+# L0wkey Cloudpanel — single-host Docker Compose stack (evaluation / small private installs).
+#
+#   cp .env.example .env
+#   # set LOWKEY_ENCRYPTION_KEY (openssl rand -base64 32) and passwords
+#   docker compose up -d --build
+#
+# Services: postgres (16), redis (7), api (Go control plane, :8080 + mTLS gateway :8443),
+# web (Next.js dashboard, internal :3000), caddy (public :80/:443 reverse proxy).
+# Worker nodes are enrolled separately with the node installer (/node.sh) and dial the
+# API's agent gateway on :8443. No Docker socket is mounted into any container.
+
+name: lowkey
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lowkey
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: lowkey
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lowkey -d lowkey"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    networks: [lowkey]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    networks: [lowkey]
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.api
+      args:
+        VERSION: ${LOWKEY_VERSION:-0.1.0}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      LOWKEY_ENV: production
+      LOWKEY_PUBLIC_URL: ${LOWKEY_PUBLIC_URL:-http://localhost}
+      LOWKEY_HTTP_ADDR: 0.0.0.0:8080
+      LOWKEY_AGENT_GATEWAY_ADDR: 0.0.0.0:8443
+      LOWKEY_AGENT_GATEWAY_HOST: ${LOWKEY_AGENT_GATEWAY_HOST:-localhost}
+      LOWKEY_AGENT_GATEWAY_IPS: ${LOWKEY_AGENT_GATEWAY_IPS:-}
+      LOWKEY_DATABASE_URL: postgres://lowkey:${POSTGRES_PASSWORD}@postgres:5432/lowkey?sslmode=disable
+      LOWKEY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      LOWKEY_INSTALL_DIR: /var/lib/lowkey
+      LOWKEY_ENCRYPTION_KEY: ${LOWKEY_ENCRYPTION_KEY:?generate with: openssl rand -base64 32}
+      LOWKEY_ALLOWED_ORIGINS: ${LOWKEY_ALLOWED_ORIGINS:-}
+      LOWKEY_LOG_LEVEL: ${LOWKEY_LOG_LEVEL:-info}
+      LOWKEY_AUTO_MIGRATE: "true"
+      LOWKEY_COOKIE_SECURE: ${LOWKEY_COOKIE_SECURE:-false}
+      LOWKEY_SEED_ADMIN_EMAIL: ${LOWKEY_SEED_ADMIN_EMAIL:-}
+      LOWKEY_SEED_ADMIN_PASSWORD: ${LOWKEY_SEED_ADMIN_PASSWORD:-}
+      LOWKEY_UPDATE_MANIFEST_URL: ${LOWKEY_UPDATE_MANIFEST_URL:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "8443:8443"
+    volumes:
+      - lowkey-data:/var/lib/lowkey
+    networks: [lowkey]
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.web
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      LOWKEY_NO_REWRITES: "1"
+    expose:
+      - "3000"
+    networks: [lowkey]
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    environment:
+      LOWKEY_DOMAIN: ${LOWKEY_DOMAIN:-}
+      LOWKEY_ACME_EMAIL: ${LOWKEY_ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [lowkey]
+
+volumes:
+  pgdata:
+  redisdata:
+  lowkey-data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  lowkey:
+    driver: bridge

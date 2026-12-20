@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# L0wkey Cloudpanel dashboard image (Next.js standalone server).
+# Build context: repository root.
+
+FROM node:22-bookworm-slim AS build
+WORKDIR /src
+RUN corepack enable
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* ./
+COPY apps/web/package.json ./apps/web/package.json
+COPY packages/ui/package.json ./packages/ui/package.json
+COPY packages/types/package.json ./packages/types/package.json
+COPY packages/config/package.json ./packages/config/package.json
+RUN pnpm install --frozen-lockfile=false --ignore-scripts
+COPY apps/web ./apps/web
+COPY packages ./packages
+# Caddy on the same origin routes /api/v1, /node.sh and /install.sh to the API.
+ENV LOWKEY_NO_REWRITES=1 NEXT_TELEMETRY_DISABLED=1
+RUN pnpm --filter @lowkey/web build
+
+FROM node:22-bookworm-slim AS runtime
+ENV NODE_ENV=production \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0 \
+    LOWKEY_NO_REWRITES=1 \
+    NEXT_TELEMETRY_DISABLED=1
+WORKDIR /app
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin lowkey
+# Standalone output mirrors the pnpm workspace: root node_modules/.pnpm + apps/web/server.js.
+COPY --from=build --chown=lowkey:lowkey /src/apps/web/.next/standalone ./
+COPY --from=build --chown=lowkey:lowkey /src/apps/web/.next/static ./apps/web/.next/static
+COPY --from=build --chown=lowkey:lowkey /src/apps/web/public ./apps/web/public
+USER lowkey
+EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=5 \
+  CMD node -e "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "apps/web/server.js"]

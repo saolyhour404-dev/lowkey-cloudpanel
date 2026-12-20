@@ -1,0 +1,40 @@
+# L0wkey Cloudpanel — Caddy site configuration for Docker Compose deployments.
+# The systemd/host installer renders its own /etc/caddy/Caddyfile pointing at
+# 127.0.0.1:8080 (API) and 127.0.0.1:3000 (dashboard); this file targets the
+# compose service names and is mounted into the caddy container.
+#
+# Configuration:
+#   LOWKEY_DOMAIN      Public hostname for automatic HTTPS. Leave unset to serve
+#                      plain HTTP on :80 (for local / private-network evaluation).
+#   LOWKEY_ACME_EMAIL  Optional ACME account email for Let's Encrypt.
+
+{
+	email {$LOWKEY_ACME_EMAIL:admin@example.com}
+}
+
+{$LOWKEY_DOMAIN::80} {
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+	handle /ws/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+	handle /node.sh {
+		reverse_proxy api:8080
+	}
+	handle /install.sh {
+		reverse_proxy api:8080
+	}
+	handle /install/* {
+		reverse_proxy api:8080
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

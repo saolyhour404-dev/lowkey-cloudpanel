@@ -1,0 +1,6 @@
+openapi: 3.1.0
+info:
+  title: L0wkey Cloudpanel API
+  version: 0.1.0
+  description: Control Plane REST API (placeholder; regenerated below).
+paths: {}

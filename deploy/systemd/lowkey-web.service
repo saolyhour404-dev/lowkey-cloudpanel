@@ -1,0 +1,29 @@
+[Unit]
+Description=L0wkey Cloudpanel Dashboard (Next.js)
+Documentation=https://github.com/lowkey-cloudpanel/lowkey
+After=network-online.target lowkey-api.service
+Wants=network-online.target lowkey-api.service
+
+[Service]
+Type=simple
+User=lowkey
+Group=lowkey
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=HOSTNAME=127.0.0.1
+Environment=LOWKEY_NO_REWRITES=1
+Environment=NEXT_TELEMETRY_DISABLED=1
+WorkingDirectory=/opt/lowkey/current/web
+ExecStart=/usr/bin/node /opt/lowkey/current/web/start.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=lowkey-web
+
+[Install]
+WantedBy=multi-user.target

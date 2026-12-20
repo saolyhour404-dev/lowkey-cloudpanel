@@ -1,0 +1,21 @@
+[Unit]
+Description=L0wkey Cloudpanel Worker Agent
+Documentation=https://github.com/lowkey-cloudpanel/lowkey
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+ExecStart=/opt/lowkey/bin/lowkey-agent run --config /etc/lowkey/agent/config.json
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+# The agent needs the Docker socket and the managed host directories under
+# /opt/lowkey (volumes, databases, backups, builds).
+NoNewPrivileges=false
+ProtectHome=false
+ProtectSystem=false
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

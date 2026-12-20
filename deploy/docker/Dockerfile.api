@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# L0wkey Cloudpanel control-plane API image.
+# Build context: repository root (requires go.work, pkg/protocol and services/api).
+
+FROM golang:1.26-bookworm AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOOS=linux
+COPY go.work go.work.sum* ./
+COPY pkg/protocol ./pkg/protocol
+COPY services/api ./services/api
+ARG VERSION=0.1.0
+ARG COMMIT=docker
+ARG BUILD_DATE=unknown
+ARG CHANNEL=stable
+RUN go build -trimpath \
+      -ldflags "-s -w \
+        -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.Version=${VERSION} \
+        -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.Commit=${COMMIT} \
+        -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.BuildDate=${BUILD_DATE} \
+        -X github.com/lowkey-cloudpanel/lowkey/services/api/internal/version.Channel=${CHANNEL}" \
+      -o /out/lowkey-api ./services/api/cmd/lowkey-api
+
+FROM debian:bookworm-slim AS runtime
+# ca-certificates: outbound HTTPS (GitHub, ACME, webhooks). postgresql-client:
+# pg_dump/pg_restore for platform backups. curl: healthcheck. tini: signal handling.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates postgresql-client curl tini \
+ && rm -rf /var/lib/apt/lists/*
+RUN useradd --system --uid 10001 --home-dir /var/lib/lowkey --shell /usr/sbin/nologin lowkey \
+ && mkdir -p /var/lib/lowkey && chown -R lowkey:lowkey /var/lib/lowkey
+COPY --from=build /out/lowkey-api /usr/local/bin/lowkey-api
+USER lowkey
+ENV LOWKEY_INSTALL_DIR=/var/lib/lowkey \
+    LOWKEY_HTTP_ADDR=0.0.0.0:8080 \
+    LOWKEY_AGENT_GATEWAY_ADDR=0.0.0.0:8443
+WORKDIR /var/lib/lowkey
+EXPOSE 8080 8443
+VOLUME ["/var/lib/lowkey"]
+HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=5 \
+  CMD curl -fsS http://127.0.0.1:8080/api/v1/healthz || exit 1
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/lowkey-api"]
+CMD ["serve"]

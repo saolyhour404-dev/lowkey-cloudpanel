@@ -1,0 +1,16 @@
+# Normalize text files to LF in the repository so shell scripts fetched straight
+# from GitHub (curl ... | sudo bash) never carry CRLF line endings.
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.ps1  text eol=crlf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.ico  binary
+*.gif  binary
+*.woff binary
+*.woff2 binary

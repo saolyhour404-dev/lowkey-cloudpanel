@@ -1,0 +1,17 @@
+{
+  "name": "lowkey-cloudpanel",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.20.0",
+  "scripts": {
+    "dev": "pnpm --filter @lowkey/web dev",
+    "build": "pnpm --filter @lowkey/web build",
+    "start": "pnpm --filter @lowkey/web start",
+    "typecheck": "pnpm --filter @lowkey/web typecheck",
+    "lint": "pnpm --filter @lowkey/web lint",
+    "test": "pnpm --filter @lowkey/web typecheck && go test ./services/api/... ./services/agent/... ./cli/lowkey/..."
+  },
+  "engines": {
+    "node": ">=20.9"
+  }
+}
