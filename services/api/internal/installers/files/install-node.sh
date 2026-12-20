@@ -26,6 +26,8 @@ AGENT_BINARY="${LOWKEY_AGENT_BINARY:-}"
 AGENT_URL="${LOWKEY_AGENT_URL:-}"
 AGENT_SHA256="${LOWKEY_AGENT_SHA256:-}"
 AGENT_PORT="${LOWKEY_AGENT_PORT:-9443}"
+AGENT_PORT_EXPLICIT=0
+if [ -n "${LOWKEY_AGENT_PORT:-}" ]; then AGENT_PORT_EXPLICIT=1; fi
 CADDY_IMAGE="${LOWKEY_CADDY_IMAGE:-caddy:2.8-alpine}"
 DATA_ROOT="${LOWKEY_NODE_DATA_ROOT:-/opt/lowkey}"
 AGENT_DIR="/etc/lowkey/agent"
@@ -88,8 +90,8 @@ parse_args() {
       --agent-url=*) AGENT_URL="${1#*=}"; shift ;;
       --agent-sha256) AGENT_SHA256="${2:-}"; shift 2 ;;
       --agent-sha256=*) AGENT_SHA256="${1#*=}"; shift ;;
-      --agent-port) AGENT_PORT="${2:-}"; shift 2 ;;
-      --agent-port=*) AGENT_PORT="${1#*=}"; shift ;;
+      --agent-port) AGENT_PORT="${2:-}"; AGENT_PORT_EXPLICIT=1; shift 2 ;;
+      --agent-port=*) AGENT_PORT="${1#*=}"; AGENT_PORT_EXPLICIT=1; shift ;;
       --caddy-image) CADDY_IMAGE="${2:-}"; shift 2 ;;
       --caddy-image=*) CADDY_IMAGE="${1#*=}"; shift ;;
       --data-root) DATA_ROOT="${2:-}"; shift 2 ;;
@@ -118,6 +120,14 @@ prompt_missing() {
     IFS= read -rs ENROLL_CODE < /dev/tty || true
     printf '\n' > /dev/tty
   fi
+}
+
+port_in_use() {
+  ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${1}\$"
+}
+
+port_held_by_agent() {
+  ss -ltnp 2>/dev/null | awk -v p="$1" '$4 ~ ("[:.]" p "$")' | grep -q '"lowkey-agent"'
 }
 
 preflight() {
@@ -191,8 +201,25 @@ preflight() {
   # Validate agent port
   case "$AGENT_PORT" in ''|*[!0-9]*) die "--agent-port must be a number." ;; esac
   [ "$AGENT_PORT" -ge 1024 ] && [ "$AGENT_PORT" -le 65535 ] || die "--agent-port must be between 1024 and 65535."
-  if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${AGENT_PORT}\$"; then
-    die "Port ${AGENT_PORT} is already in use on this host (use --agent-port to choose a free loopback port)."
+  if port_in_use "$AGENT_PORT"; then
+    if port_held_by_agent "$AGENT_PORT"; then
+      ok "Port ${AGENT_PORT} is held by the existing lowkey-agent; the service will be restarted with this port"
+    elif [ "$AGENT_PORT_EXPLICIT" = "1" ]; then
+      die "Port ${AGENT_PORT} is already in use on this host (choose a free loopback port with --agent-port)."
+    else
+      local picked="" candidate="$AGENT_PORT" limit=$((AGENT_PORT + 100))
+      [ "$limit" -le 65535 ] || limit=65535
+      while [ "$candidate" -le "$limit" ]; do
+        if ! port_in_use "$candidate" || port_held_by_agent "$candidate"; then
+          picked="$candidate"
+          break
+        fi
+        candidate=$((candidate + 1))
+      done
+      [ -n "$picked" ] || die "Port ${AGENT_PORT} is already in use and no free loopback port was found in ${AGENT_PORT}-${limit} (use --agent-port to choose one)."
+      warn "Port ${AGENT_PORT} is already in use on this host; using free loopback port ${picked} instead (override with --agent-port)."
+      AGENT_PORT="$picked"
+    fi
   fi
 
   # Ports 80/443: warn if held by something other than docker-proxy
