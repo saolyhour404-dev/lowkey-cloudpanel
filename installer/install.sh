@@ -595,6 +595,17 @@ EOF
     ok "Wrote $ENV_FILE (master encryption key and database/redis credentials generated)"
   else
     ok "Keeping existing $ENV_FILE"
+    # A reinstall with an explicit --domain switches the public URL (the Caddyfile
+    # is re-rendered below). Without --domain the existing public URL is kept.
+    if [ -n "$DOMAIN" ]; then
+      local old_url
+      old_url="$(grep -E '^LOWKEY_PUBLIC_URL=' "$ENV_FILE" | tail -n1 | cut -d= -f2- || true)"
+      if [ "$old_url" != "$PUBLIC_URL" ]; then
+        sed -i "s|^LOWKEY_PUBLIC_URL=.*|LOWKEY_PUBLIC_URL=${PUBLIC_URL}|" "$ENV_FILE"
+        chmod 0600 "$ENV_FILE"
+        ok "Updated LOWKEY_PUBLIC_URL: ${old_url:-<unset>} -> ${PUBLIC_URL}"
+      fi
+    fi
   fi
   if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
     useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
