@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, Boxes, CheckCircle2, Cpu, FileArchive, GitBranch, Globe, HardDrive, Rocket, Server, UploadCloud } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Boxes, CheckCircle2, Copy, Cpu, ExternalLink, FileArchive, GitBranch, Globe, HardDrive, Rocket, Server, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox, formatMB, timeAgo } from "@lowkey/ui";
 import { DeploymentsTable } from "@/components/deployments-table";
@@ -93,6 +93,14 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
   });
 
   const ports = replicas.map((r) => `${r.container_name} → 127.0.0.1:${r.host_port}`);
+  const copyURL = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("URL copied", { description: url });
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -126,6 +134,39 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
                 <Rocket /> Deploy now
               </Button>
             ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {app.default_url ? (
+        <Card className="border-success/30 bg-success/[0.04]">
+          <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-success/15 text-success">
+                <Globe className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold">
+                  Default domain <Badge variant={app.status === "running" ? "success" : "secondary"}>{app.status === "running" ? "ready" : app.status}</Badge>
+                </div>
+                <a href={app.default_url} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex max-w-full items-center gap-1.5 truncate font-mono text-[13px] font-medium text-primary hover:underline">
+                  {app.default_url} <ExternalLink className="size-3.5 shrink-0" />
+                </a>
+                <div className="mt-1 text-[12px] text-muted-foreground">
+                  Node public IP and random port{app.public_port ? ` :${app.public_port}` : ""} — reachable right after deploy. Add a domain below for HTTPS.
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button size="sm" variant="outline" onClick={() => void copyURL(app.default_url!)}>
+                <Copy /> Copy
+              </Button>
+              <Button size="sm" variant="outline" asChild>
+                <a href={app.default_url} target="_blank" rel="noreferrer noopener">
+                  <ExternalLink /> Open
+                </a>
+              </Button>
+            </div>
           </CardContent>
         </Card>
       ) : null}
@@ -194,6 +235,15 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
             </InfoRow>
             <InfoRow label="Port & health">
               <span className="font-mono text-[11.5px]">:{app.port}</span> · <span className="font-mono text-[11.5px]">{app.health_check_path}</span>
+            </InfoRow>
+            <InfoRow label="Default access">
+              {app.default_url ? (
+                <span className="break-all font-mono text-[11.5px] text-success">{app.default_url.replace(/^http:\/\//, "")}</span>
+              ) : app.current_image ? (
+                <span className="text-muted-foreground">Redeploy to assign an IP:port URL</span>
+              ) : (
+                <span className="text-muted-foreground">Assigned when deployment completes</span>
+              )}
             </InfoRow>
             <InfoRow label="Limits">
               {app.cpu_limit} CPU · {formatMB(app.memory_limit_mb)}

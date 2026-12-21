@@ -160,7 +160,21 @@ func (s *Server) handleApplyFirewall(c *gin.Context) {
 		s.internal(c, err)
 		return
 	}
-	req := protocol.FirewallApplyRequest{SSHPort: node.SSHPort, ExtraAllowPorts: []int{80, 443}}
+	extraPorts := []int{80, 443}
+	// Keep the random public ports that serve applications' default access URLs
+	// (http://<node ip>:<port>) open when the firewall is re-applied.
+	if rows, qerr := s.st.Pool.Query(ctx, `
+		SELECT DISTINCT public_port FROM applications
+		WHERE node_id = $1 AND deleted_at IS NULL AND public_port IS NOT NULL AND public_port > 0`, node.ID); qerr == nil {
+		for rows.Next() {
+			var port int
+			if rows.Scan(&port) == nil && port >= 1 && port <= 65535 {
+				extraPorts = append(extraPorts, port)
+			}
+		}
+		rows.Close()
+	}
+	req := protocol.FirewallApplyRequest{SSHPort: node.SSHPort, ExtraAllowPorts: extraPorts}
 	for _, r := range rules {
 		if !r.Enabled {
 			continue

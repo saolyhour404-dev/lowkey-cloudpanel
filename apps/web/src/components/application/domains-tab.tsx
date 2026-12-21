@@ -3,13 +3,34 @@
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Globe, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { Badge, Button, Card, cn } from "@lowkey/ui";
 import type { DomainWithMeta } from "@lowkey/types";
 import { DomainDialog } from "@/components/domain-dialog";
 import { ConfirmDialog, EmptyState, RelativeTime, StatusBadge } from "@/components/shared";
 import { apiDelete, apiPost, errorMessage } from "@/lib/api";
+
+interface DNSVerification {
+  status: string;
+  message?: string;
+  records: { type: string; name: string; value: string }[];
+}
+
+interface CertificateVerification {
+  status: string;
+  verified?: boolean;
+  issuer?: string;
+  not_after?: string;
+  days_remaining?: number;
+  message?: string;
+  checked_at?: string;
+}
+
+interface DomainVerifyResponse {
+  verification: DNSVerification;
+  certificate_verification?: CertificateVerification;
+}
 
 export function DomainsTable({
   domains,
@@ -38,20 +59,31 @@ export function DomainsTable({
   };
 
   const verifyMut = useMutation({
-    mutationFn: (d: DomainWithMeta) => apiPost<{ verification: { status: string; message?: string; records: { type: string; name: string; value: string }[] } }>(`/domains/${d.id}/verify-dns`),
+    mutationFn: (d: DomainWithMeta) => apiPost<DomainVerifyResponse>(`/domains/${d.id}/verify-dns`),
     onSuccess: (res) => {
       const v = res.verification;
       if (v.status === "verified") toast.success("DNS verified", { description: v.message });
       else if (v.status === "mismatch") toast.warning("DNS mismatch", { description: v.message });
       else toast.info("DNS check pending", { description: v.message });
+      const c = res.certificate_verification;
+      if (c) {
+        if (c.status === "verified") toast.success("Certificate verified", { description: c.message });
+        else if (c.status === "skipped") toast.info("Certificate check skipped", { description: c.message });
+        else toast.warning("Certificate not verified yet", { description: c.message });
+      }
       invalidate();
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const applyMut = useMutation({
-    mutationFn: (d: DomainWithMeta) => apiPost(`/domains/${d.id}/apply`),
-    onSuccess: () => {
-      toast.success("Proxy configuration applied");
+    mutationFn: (d: DomainWithMeta) => apiPost<DomainVerifyResponse & { ok: boolean }>(`/domains/${d.id}/apply`),
+    onSuccess: (res) => {
+      const c = res.certificate_verification;
+      if (res.verification?.status === "verified" && c?.verified) {
+        toast.success("Proxy applied — DNS and certificate verified", { description: c.message });
+      } else {
+        toast.success("Proxy configuration applied", { description: c?.status === "verified" ? c.message : c?.message });
+      }
       invalidate();
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -171,13 +203,38 @@ export function DomainsTable({
                           )}
                         </div>
                         {d.cert_not_after ? <div className="mt-1 text-[11px] text-muted-foreground">expires {new Date(d.cert_not_after).toLocaleDateString()}</div> : null}
+                        {d.ssl_mode !== "none" ? (
+                          <>
+                            <div className="mt-1.5 text-[11px]">
+                              {d.domain.startsWith("*.") && d.ssl_mode === "custom" ? (
+                                <span className="text-muted-foreground">Wildcard — verify a concrete subdomain</span>
+                              ) : d.cert_verified ? (
+                                <span className="inline-flex items-center gap-1 text-success">
+                                  <CheckCircle2 className="size-3" /> Live cert verified
+                                </span>
+                              ) : d.cert_checked_at ? (
+                                <span className="inline-flex items-center gap-1 text-warning">
+                                  <AlertTriangle className="size-3" /> Cert not verified yet
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">cert not checked yet</span>
+                              )}
+                            </div>
+                            {d.cert_issuer ? <div className="mt-0.5 text-[11px] text-muted-foreground">Issuer: {d.cert_issuer}</div> : null}
+                            {d.cert_checked_at ? (
+                              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                checked <RelativeTime value={d.cert_checked_at} />
+                              </div>
+                            ) : null}
+                          </>
+                        ) : null}
                       </td>
                       <td className="hidden px-3 py-3 md:table-cell">
                         <StatusBadge status={d.status} />
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1">
-                          <Button variant="ghost" size="icon-sm" title="Verify DNS" onClick={() => verifyMut.mutate(d)} loading={verifyMut.isPending && verifyMut.variables?.id === d.id} disabled={!can("operate")}>
+                          <Button variant="ghost" size="icon-sm" title="Verify DNS & certificate (live TLS)" onClick={() => verifyMut.mutate(d)} loading={verifyMut.isPending && verifyMut.variables?.id === d.id} disabled={!can("operate")}>
                             <RefreshCw />
                           </Button>
                           <Button variant="ghost" size="icon-sm" title="Apply proxy configuration" onClick={() => applyMut.mutate(d)} loading={applyMut.isPending && applyMut.variables?.id === d.id} disabled={!can("operate")}>

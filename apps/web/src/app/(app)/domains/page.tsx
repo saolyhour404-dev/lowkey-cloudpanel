@@ -31,7 +31,7 @@ export default function DomainsPage() {
     <div className="lk-enter">
       <PageHeader
         title="Domains"
-        description="Route domains to applications, Compose services or redirects. Caddy on each node handles HTTPS automatically; DNS checks compare your records with the assigned node's public IP."
+        description="Route domains to applications, Compose services or redirects. Caddy on each node handles HTTPS automatically; DNS checks compare records with the assigned node's public IP and live TLS verification confirms the certificate actually served on port 443."
         actions={
           <Button variant="outline" size="sm" onClick={() => void refetch()} loading={isFetching}>
             <RefreshCw /> Refresh
@@ -39,11 +39,12 @@ export default function DomainsPage() {
         }
       />
 
-      <div className="mb-4 grid gap-4 sm:grid-cols-3">
+      <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
           { label: "Total domains", value: domains.length, hint: "across all nodes and applications" },
           { label: "DNS verified", value: domains.filter((d) => d.dns_status === "verified").length, hint: "records match the assigned node" },
           { label: "HTTPS enabled", value: domains.filter((d) => d.ssl_mode !== "none").length, hint: "automatic Let's Encrypt or imported certificates" },
+          { label: "Certificates verified", value: domains.filter((d) => d.cert_verified).length, hint: "live TLS handshake valid on port 443" },
         ].map((s) => (
           <Card key={s.label} className="p-4">
             <div className="text-[12px] text-muted-foreground">{s.label}</div>

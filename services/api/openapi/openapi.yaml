@@ -1,6 +1,3017 @@
 openapi: 3.1.0
 info:
   title: L0wkey Cloudpanel API
-  version: 0.1.0
-  description: Control Plane REST API (placeholder; regenerated below).
-paths: {}
+  version: 0.1.4
+  description: |
+    Private, self-hosted cloud infrastructure & deployment management control plane.
+
+    ## Authentication
+    - **Browser sessions**: sign in with `POST /auth/login` (plus `POST /auth/login/2fa` when TOTP is
+      enabled). The API sets an HttpOnly `lk_session` cookie and a readable `lk_csrf` cookie. Every
+      state-changing request made with a session cookie must send `X-CSRF-Token: <lk_csrf value>`.
+    - **API tokens**: send `Authorization: Bearer lk_<prefix>_<secret>`. Tokens are scoped
+      (`read`, `deploy`, `admin`), can expire, and do not require CSRF headers.
+    - **Agent enrollment**: `POST /agent/enroll` is public but requires a short-lived, single-use
+      enrollment code (`enr_<prefix>_<secret>`) and a PEM certificate signing request.
+
+    ## Errors
+    All errors use the shape `{"error": {"code": "...", "message": "...", "fields": {"name": "..."}}}`.
+    `fields` is present for validation failures (HTTP 422) and maps field names to messages.
+
+    ## Rate limits
+    Authentication endpoints are rate limited per IP and per account. Exceeding a limit returns
+    HTTP 429 with `Retry-After`.
+
+    ## WebSockets
+    `/ws/events`, `/ws/logs` and `/ws/terminal` upgrade to WebSocket connections on the same host.
+  license:
+    name: Proprietary
+servers:
+  - url: /api/v1
+    description: Same-origin API (through the dashboard or Caddy)
+security:
+  - sessionCookie: []
+  - bearerAuth: []
+tags:
+  - name: Public
+  - name: Auth
+  - name: System
+  - name: Projects
+  - name: Applications
+  - name: Deployments
+  - name: Workers & Cron
+  - name: Nodes
+  - name: Containers
+  - name: Databases
+  - name: Domains, SSL & Proxy
+  - name: Security
+  - name: Developer tools
+  - name: Operations
+  - name: Templates
+  - name: WebSockets
+
+paths:
+  # ------------------------------------------------------------------ Public
+  /healthz:
+    get:
+      tags: [Public]
+      summary: Liveness and dependency health
+      security: []
+      responses:
+        '200':
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [ok] }
+                  version: { type: string }
+                  time: { type: string, format: date-time }
+                  checks:
+                    type: object
+                    properties:
+                      database: { type: string }
+                      redis: { type: string }
+        '503':
+          description: Degraded (database or Redis unreachable)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+  /openapi.yaml:
+    get:
+      tags: [Public]
+      summary: This OpenAPI specification
+      security: []
+      responses:
+        '200':
+          description: OpenAPI 3.1 YAML document
+          content:
+            application/yaml:
+              schema: { type: string }
+  /auth/setup-status:
+    get:
+      tags: [Public]
+      summary: Whether first-run setup is required
+      security: []
+      responses:
+        '200':
+          description: Setup status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  needs_setup: { type: boolean }
+                  secure_transport: { type: boolean }
+  /auth/setup:
+    post:
+      tags: [Public]
+      summary: Create the first owner account (one-time; disabled afterwards)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, maxLength: 100 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 12 }
+      responses:
+        '201':
+          description: Owner created and signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admin: { $ref: '#/components/schemas/Administrator' }
+                  csrf_token: { type: string }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/login:
+    post:
+      tags: [Public]
+      summary: Sign in with email and password (optionally with a TOTP code)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+                code: { type: string, description: 6-digit TOTP code when 2FA is enabled }
+      responses:
+        '200':
+          description: Signed in, or a 2FA challenge is required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requires_2fa: { type: boolean }
+                  challenge_token: { type: string }
+                  admin: { $ref: '#/components/schemas/Administrator' }
+                  csrf_token: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/login/2fa:
+    post:
+      tags: [Public]
+      summary: Complete a 2FA challenge
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challenge_token, code]
+              properties:
+                challenge_token: { type: string }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admin: { $ref: '#/components/schemas/Administrator' }
+                  csrf_token: { type: string }
+                  requires_2fa: { type: boolean, const: false }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /agent/enroll:
+    post:
+      tags: [Public]
+      summary: Exchange a single-use enrollment code for a node certificate
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, csr_pem]
+              properties:
+                token: { type: string, description: 'Enrollment code enr_<prefix>_<secret>' }
+                csr_pem: { type: string, description: PEM-encoded certificate signing request }
+                hostname: { type: string }
+                os_info: { type: string }
+                arch: { type: string }
+                agent_version: { type: string }
+      responses:
+        '200':
+          description: Node certificate issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node_id: { type: string, format: uuid }
+                  certificate_pem: { type: string }
+                  ca_pem: { type: string }
+                  gateway_url: { type: string, description: 'wss://host:8443/agent/v1/connect' }
+                  cert_expires_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /agent/download/{arch}:
+    get:
+      tags: [Public]
+      summary: Download the worker agent binary bundled in this API build (used by /node.sh)
+      security: []
+      parameters:
+        - { name: arch, in: path, required: true, schema: { type: string, enum: [amd64, arm64] } }
+      responses:
+        '200':
+          description: Linux agent binary
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /agent/artifacts/{appID}:
+    get:
+      tags: [Public]
+      summary: Download an uploaded source archive using a short-lived signed link
+      security: []
+      parameters:
+        - { name: appID, in: path, required: true, schema: { type: string } }
+        - { name: exp, in: query, required: true, schema: { type: integer } }
+        - { name: sha, in: query, required: true, schema: { type: string } }
+        - { name: sig, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Application zip archive
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /webhooks/github:
+    post:
+      tags: [Public]
+      summary: GitHub App webhook receiver (HMAC-SHA256 verified)
+      security: []
+      parameters:
+        - { name: X-Hub-Signature-256, in: header, required: true, schema: { type: string } }
+        - { name: X-GitHub-Event, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Ping acknowledged }
+        '202':
+          description: Push processed (deployments started)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  deployments_started: { type: integer }
+                  applications: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /integrations/github/callback:
+    get:
+      tags: [Public]
+      summary: GitHub App installation callback (redirects to the dashboard)
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: installation_id, in: query, schema: { type: integer } }
+      responses:
+        '302': { description: "Redirect to /github?installed=1 or /github?error=..." }
+
+  # ------------------------------------------------------------------ Account & auth
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current session
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current administrator, permissions and CSRF token
+      responses:
+        '200':
+          description: Current identity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admin: { $ref: '#/components/schemas/Administrator' }
+                  auth_method: { type: string, enum: [session, api_token] }
+                  permissions: { type: array, items: { $ref: '#/components/schemas/Permission' } }
+                  csrf_token: { type: string }
+                  session:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      expires_at: { type: string, format: date-time }
+                      last_seen_at: { type: string, format: date-time }
+  /auth/profile:
+    patch:
+      tags: [Auth]
+      summary: Update name and email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+      responses:
+        '200': { description: Updated profile }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/password:
+    post:
+      tags: [Auth]
+      summary: Change password (session only; revokes other sessions)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 12 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /auth/2fa/setup:
+    post:
+      tags: [Auth]
+      summary: Begin TOTP enrollment (returns secret and otpauth URI)
+      responses:
+        '200':
+          description: TOTP secret
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret: { type: string }
+                  otpauth_url: { type: string }
+  /auth/2fa/enable:
+    post:
+      tags: [Auth]
+      summary: Confirm and enable TOTP with a 6-digit code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /auth/2fa/disable:
+    post:
+      tags: [Auth]
+      summary: Disable TOTP (requires password and current code)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code]
+              properties:
+                password: { type: string }
+                code: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /auth/sessions:
+    get:
+      tags: [Auth]
+      summary: List active sessions for the current administrator
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions: { type: array, items: { $ref: '#/components/schemas/Session' } }
+                  current_session_id: { type: string }
+    delete:
+      tags: [Auth]
+      summary: Revoke all sessions except the current one
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /auth/sessions/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke one of the current administrator's sessions
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /auth/api-tokens:
+    get:
+      tags: [Auth]
+      summary: List API tokens for the current administrator
+      responses:
+        '200':
+          description: Tokens (never the secret)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  api_tokens: { type: array, items: { $ref: '#/components/schemas/ApiToken' } }
+    post:
+      tags: [Auth]
+      summary: Create a scoped API token (session only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 80 }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [read, deploy, admin] }
+                  default: [read]
+                expires_in_days: { type: integer, minimum: 0, maximum: 3650, default: 0 }
+      responses:
+        '201':
+          description: Token created — the full token is shown only once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string, description: 'lk_<prefix>_<secret>' }
+                  api_token: { $ref: '#/components/schemas/ApiToken' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/api-tokens/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke an API token
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------------ System
+  /dashboard/summary:
+    get:
+      tags: [System]
+      summary: Aggregated dashboard statistics, usage, recent deployments, activity and alerts
+      responses:
+        '200':
+          description: Dashboard summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DashboardSummary' }
+  /monitoring/series:
+    get:
+      tags: [System]
+      summary: Cluster metric time series
+      parameters:
+        - { name: range, in: query, schema: { type: string, enum: [1h, 6h, 24h, 7d], default: 24h } }
+      responses:
+        '200':
+          description: Series
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  range: { type: string }
+                  series: { type: array, items: { $ref: '#/components/schemas/ClusterMetricPoint' } }
+  /search:
+    get:
+      tags: [System]
+      summary: Global search across applications, nodes, databases, domains, projects and workers
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 100 } }
+      responses:
+        '200':
+          description: Search results grouped by resource type
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applications: { type: array, items: { $ref: '#/components/schemas/SearchItem' } }
+                  nodes: { type: array, items: { $ref: '#/components/schemas/SearchItem' } }
+                  databases: { type: array, items: { $ref: '#/components/schemas/SearchItem' } }
+                  domains: { type: array, items: { $ref: '#/components/schemas/SearchItem' } }
+                  projects: { type: array, items: { $ref: '#/components/schemas/SearchItem' } }
+                  workers: { type: array, items: { $ref: '#/components/schemas/SearchItem' } }
+  /activity:
+    get:
+      tags: [System]
+      summary: Audit trail
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+        - { name: action_prefix, in: query, schema: { type: string } }
+        - { name: resource_type, in: query, schema: { type: string } }
+        - { name: resource_id, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: admin_id, in: query, schema: { type: string } }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200':
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AuditLog' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+  /notifications:
+    get:
+      tags: [System]
+      summary: In-app notifications
+      parameters:
+        - { name: unread, in: query, schema: { type: boolean } }
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+      responses:
+        '200':
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Notification' } }
+                  total: { type: integer }
+                  unread_count: { type: integer }
+  /notifications/read-all:
+    post:
+      tags: [System]
+      summary: Mark all notifications as read
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /notifications/{id}/read:
+    post:
+      tags: [System]
+      summary: Mark one notification as read
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /notifications/{id}:
+    delete:
+      tags: [System]
+      summary: Delete a notification
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /system/info:
+    get:
+      tags: [System]
+      summary: Control-plane version, dependencies, paths and feature flags
+      responses:
+        '200':
+          description: System info
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemInfo' }
+  /system/check-updates:
+    post:
+      tags: [System]
+      summary: Compare the running version with the configured release manifest
+      responses:
+        '200':
+          description: Update check result
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /settings:
+    get:
+      tags: [System]
+      summary: Platform settings
+      responses:
+        '200':
+          description: Settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  settings: { $ref: '#/components/schemas/PlatformSettings' }
+    put:
+      tags: [System]
+      summary: Update platform settings (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlatformSettings' }
+      responses:
+        '200': { description: Saved settings }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /administrators:
+    get:
+      tags: [System]
+      summary: List administrators
+      responses:
+        '200':
+          description: Administrators
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  administrators: { type: array, items: { $ref: '#/components/schemas/Administrator' } }
+    post:
+      tags: [System]
+      summary: Create an administrator (owner/admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, role]
+              properties:
+                name: { type: string, maxLength: 100 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 12 }
+                role: { $ref: '#/components/schemas/Role' }
+      responses:
+        '201': { description: Created administrator }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /administrators/{id}:
+    patch:
+      tags: [System]
+      summary: Change role or activation state (cannot demote/deactivate the last owner)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { $ref: '#/components/schemas/Role' }
+                is_active: { type: boolean }
+      responses:
+        '200': { description: Updated administrator }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [System]
+      summary: Delete an administrator (not yourself; not the last owner)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  # ------------------------------------------------------------------ Projects
+  /projects:
+    get:
+      tags: [Projects]
+      summary: List projects with resource counts
+      responses:
+        '200':
+          description: Projects
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects: { type: array, items: { $ref: '#/components/schemas/Project' } }
+    post:
+      tags: [Projects]
+      summary: Create a project (a default production environment is created)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 80 }
+                description: { type: string, maxLength: 500 }
+      responses:
+        '201': { description: Created project }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /projects/{id}:
+    get:
+      tags: [Projects]
+      summary: Get a project with environments, applications, databases and workers
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Project detail }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Projects]
+      summary: Update project name or description
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+      responses:
+        '200': { description: Updated project }
+    delete:
+      tags: [Projects]
+      summary: Delete an empty project (name confirmation required)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: confirm, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /projects/{id}/environments:
+    post:
+      tags: [Projects]
+      summary: Create an environment in a project
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '201': { description: Created environment }
+
+  # ------------------------------------------------------------------ Applications
+  /applications:
+    get:
+      tags: [Applications]
+      summary: List applications
+      parameters:
+        - { name: project_id, in: query, schema: { type: string } }
+        - { name: environment_id, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Applications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applications: { type: array, items: { $ref: '#/components/schemas/Application' } }
+    post:
+      tags: [Applications]
+      summary: Create an application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplicationInput' }
+      responses:
+        '201': { description: Created application }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /applications/{id}:
+    get:
+      tags: [Applications]
+      summary: Get application detail (deployment, replicas, node, domains, volumes, releases)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Application detail }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Applications]
+      summary: Update application configuration
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplicationInput' }
+      responses:
+        '200': { description: Updated application }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Applications]
+      summary: Delete an application (containers, volumes and data on the node are kept)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: confirm, in: query, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /applications/{id}/deploy:
+    post:
+      tags: [Applications]
+      summary: Start a deployment (requires the deploy permission)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '202':
+          description: Deployment queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deployment: { $ref: '#/components/schemas/Deployment' }
+        '409':
+          description: Already deploying or no schedulable node
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /applications/{id}/rollback:
+    post:
+      tags: [Applications]
+      summary: Roll back to a previous successful deployment
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deployment_id: { type: string }
+      responses:
+        '202': { description: Rollback deployment queued }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /applications/{id}/scale:
+    post:
+      tags: [Applications]
+      summary: Scale the number of replicas
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [replicas]
+              properties:
+                replicas: { type: integer, minimum: 0, maximum: 20 }
+      responses:
+        '200': { description: Scaled }
+  /applications/{id}/actions/{action}:
+    post:
+      tags: [Applications]
+      summary: Lifecycle action (start, stop, restart)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart] } }
+      responses:
+        '200': { description: Action applied }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /applications/{id}/source:
+    post:
+      tags: [Applications]
+      summary: Upload a source archive (zip) for upload-built applications
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '200': { description: Source stored with checksum }
+        '413': { description: Archive too large }
+  /applications/{id}/logs:
+    get:
+      tags: [Applications]
+      summary: Snapshot container logs for replicas
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: tail, in: query, schema: { type: integer, default: 200, maximum: 2000 } }
+      responses:
+        '200': { description: Log snapshots per container }
+  /applications/{id}/metrics:
+    get:
+      tags: [Applications]
+      summary: Live container metrics for replicas
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Container stats }
+  /applications/{id}/replicas:
+    get:
+      tags: [Applications]
+      summary: List replicas
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Replicas }
+  /applications/{id}/env:
+    get:
+      tags: [Applications]
+      summary: List environment variables (secret values masked)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: Variables
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  env: { type: array, items: { $ref: '#/components/schemas/EnvVar' } }
+    post:
+      tags: [Applications]
+      summary: Create or update an environment variable (secrets encrypted at rest)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, value]
+              properties:
+                key: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }
+                value: { type: string }
+                is_secret: { type: boolean }
+      responses:
+        '200': { description: Saved variable }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /env/{envId}:
+    patch:
+      tags: [Applications]
+      summary: Update an environment variable
+      parameters: [{ name: envId, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                value: { type: string }
+                is_secret: { type: boolean }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Applications]
+      summary: Delete an environment variable
+      parameters: [{ name: envId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /env/{envId}/reveal:
+    post:
+      tags: [Applications]
+      summary: Reveal a secret value (audited)
+      parameters: [{ name: envId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Plain-text value
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  value: { type: string }
+  /applications/{id}/volumes:
+    post:
+      tags: [Applications]
+      summary: Add a persistent volume to an application
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, mount_path]
+              properties:
+                name: { type: string }
+                mount_path: { type: string, pattern: '^/' }
+      responses:
+        '201': { description: Volume created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /applications/{id}/volumes/{volumeId}:
+    delete:
+      tags: [Applications]
+      summary: Detach (and optionally delete) a volume
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: volumeId, in: path, required: true, schema: { type: string } }
+        - { name: delete_data, in: query, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+
+  # ------------------------------------------------------------------ Deployments
+  /deployments:
+    get:
+      tags: [Deployments]
+      summary: List deployments
+      parameters:
+        - { name: application_id, in: query, schema: { type: string } }
+        - { name: project_id, in: query, schema: { type: string } }
+        - { name: node_id, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+      responses:
+        '200':
+          description: Deployments
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deployments: { type: array, items: { $ref: '#/components/schemas/Deployment' } }
+                  total: { type: integer }
+  /deployments/{id}:
+    get:
+      tags: [Deployments]
+      summary: Deployment detail
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: Deployment detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deployment: { $ref: '#/components/schemas/Deployment' }
+  /deployments/{id}/logs:
+    get:
+      tags: [Deployments]
+      summary: Build and deploy logs
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: Log text
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  logs: { type: string }
+                  status: { type: string }
+  /deployments/{id}/cancel:
+    post:
+      tags: [Deployments]
+      summary: Cancel a queued or running deployment
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Cancelled }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /deployments/{id}/rollback:
+    post:
+      tags: [Deployments]
+      summary: Roll back the application to this deployment
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '202': { description: Rollback started }
+
+  # ------------------------------------------------------------------ Workers & cron
+  /workers:
+    get:
+      tags: [Workers & Cron]
+      summary: List background workers
+      responses:
+        '200':
+          description: Workers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workers: { type: array, items: { $ref: '#/components/schemas/Worker' } }
+    post:
+      tags: [Workers & Cron]
+      summary: Create a worker for an application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [application_id, name, command]
+              properties:
+                application_id: { type: string }
+                name: { type: string }
+                command: { type: string }
+                replicas: { type: integer, minimum: 1, maximum: 10, default: 1 }
+      responses:
+        '201': { description: Worker created }
+  /workers/{id}:
+    get:
+      tags: [Workers & Cron]
+      summary: Worker detail
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Worker }
+    patch:
+      tags: [Workers & Cron]
+      summary: Update worker command or replicas
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Workers & Cron]
+      summary: Delete a worker and its containers
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /workers/{id}/actions/{action}:
+    post:
+      tags: [Workers & Cron]
+      summary: Worker lifecycle action (start, stop, restart, deploy)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart, deploy] } }
+      responses:
+        '200': { description: Action applied }
+  /workers/{id}/env:
+    post:
+      tags: [Workers & Cron]
+      summary: Set worker environment variables
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Saved }
+  /workers/{id}/logs:
+    get:
+      tags: [Workers & Cron]
+      summary: Worker container logs snapshot
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Logs }
+  /workers/{id}/metrics:
+    get:
+      tags: [Workers & Cron]
+      summary: Worker container metrics
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Stats }
+  /cron-jobs:
+    get:
+      tags: [Workers & Cron]
+      summary: List cron jobs
+      responses:
+        '200':
+          description: Cron jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cron_jobs: { type: array, items: { $ref: '#/components/schemas/CronJob' } }
+    post:
+      tags: [Workers & Cron]
+      summary: Create a cron job for an application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [application_id, name, schedule, command]
+              properties:
+                application_id: { type: string }
+                name: { type: string }
+                schedule: { type: string, description: 5-field cron expression }
+                timezone: { type: string, default: UTC }
+                command: { type: string }
+                enabled: { type: boolean, default: true }
+      responses:
+        '201': { description: Cron job created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /cron-jobs/{id}:
+    get:
+      tags: [Workers & Cron]
+      summary: Cron job detail
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Cron job }
+    patch:
+      tags: [Workers & Cron]
+      summary: Update a cron job
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Workers & Cron]
+      summary: Delete a cron job
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /cron-jobs/{id}/run:
+    post:
+      tags: [Workers & Cron]
+      summary: Run a cron job immediately
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '202': { description: Run queued }
+  /cron-jobs/{id}/runs:
+    get:
+      tags: [Workers & Cron]
+      summary: Recent runs of a cron job
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200': { description: Runs }
+  /cron-runs/recent:
+    get:
+      tags: [Workers & Cron]
+      summary: Recent cron runs across all jobs
+      responses:
+        '200': { description: Runs }
+  /cron-runs/{id}:
+    get:
+      tags: [Workers & Cron]
+      summary: Cron run detail with output
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Run detail }
+
+  # ------------------------------------------------------------------ Nodes
+  /nodes:
+    get:
+      tags: [Nodes]
+      summary: List worker nodes with latest usage
+      responses:
+        '200':
+          description: Nodes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nodes: { type: array, items: { $ref: '#/components/schemas/Node' } }
+    post:
+      tags: [Nodes]
+      summary: Register a node (it stays pending until the agent enrolls)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, public_ip]
+              properties:
+                name: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{1,62}$' }
+                public_ip: { type: string }
+                private_ip: { type: string }
+                ssh_port: { type: integer, default: 22 }
+                agent_port: { type: integer, default: 9443 }
+                location: { type: string }
+                description: { type: string }
+                tags: { type: array, items: { type: string } }
+                labels: { type: object, additionalProperties: { type: string } }
+      responses:
+        '201': { description: Node created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /nodes/{id}:
+    get:
+      tags: [Nodes]
+      summary: Node detail (usage, credentials, enrollment, commands, workloads)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Node detail }
+    patch:
+      tags: [Nodes]
+      summary: Update node metadata, tags, labels and ports
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Nodes]
+      summary: Remove a node from the platform (revokes certificates; never touches host data)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: confirm, in: query, required: true, schema: { type: string, description: Must equal the node name } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /nodes/{id}/enrollment-token:
+    post:
+      tags: [Nodes]
+      summary: Generate a single-use enrollment command/code for a node
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '201':
+          description: Enrollment token and install command
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  token_prefix: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  ttl_seconds: { type: integer }
+                  install_command: { type: string }
+                  control_plane_url: { type: string }
+  /nodes/{id}/actions/{action}:
+    post:
+      tags: [Nodes]
+      summary: Node action
+      description: |
+        Supported actions: `ping`, `inspect`, `restart-agent`, `sync-proxy`, `maintenance-on`,
+        `maintenance-off`, `drain`, `undrain`, `enable`, `disable`, `rotate-certificate`,
+        `revoke-credentials`, `update-agent`.
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [ping, inspect, restart-agent, sync-proxy, maintenance-on, maintenance-off, drain, undrain, enable, disable, rotate-certificate, revoke-credentials, update-agent]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: For update-agent — { url, sha256, signature?, version? }
+              properties:
+                url: { type: string }
+                sha256: { type: string }
+                signature: { type: string }
+                version: { type: string }
+      responses:
+        '200': { description: Action result }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /nodes/{id}/metrics:
+    get:
+      tags: [Nodes]
+      summary: Node metric history
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: range, in: query, schema: { type: string, enum: [1h, 6h, 24h, 7d], default: 24h } }
+      responses:
+        '200': { description: Metrics }
+  /nodes/{id}/containers:
+    get:
+      tags: [Nodes]
+      summary: Containers on a node (live via agent, or last snapshot when offline)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: Containers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  containers: { type: array, items: { $ref: '#/components/schemas/Container' } }
+                  offline: { type: boolean }
+  /nodes/{id}/commands:
+    get:
+      tags: [Nodes]
+      summary: Recent agent commands for a node
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Commands }
+  /nodes/{id}/logs:
+    get:
+      tags: [Nodes]
+      summary: System log entries related to a node
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: lines, in: query, schema: { type: integer, default: 200 } }
+      responses:
+        '200': { description: Log entries }
+
+  # ------------------------------------------------------------------ Containers
+  /containers:
+    get:
+      tags: [Containers]
+      summary: List containers for a node
+      parameters:
+        - { name: node_id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Containers }
+  /containers/stats:
+    post:
+      tags: [Containers]
+      summary: Live container statistics
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, containers]
+              properties:
+                node_id: { type: string }
+                containers: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: Stats
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ContainerStat' } }
+  /containers/{nodeId}/{container}/actions/{action}:
+    post:
+      tags: [Containers]
+      summary: Container action (start, stop, restart, remove). The proxy container is protected.
+      parameters:
+        - { name: nodeId, in: path, required: true, schema: { type: string } }
+        - { name: container, in: path, required: true, schema: { type: string } }
+        - { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart, remove] } }
+      responses:
+        '200': { description: Action applied }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  # ------------------------------------------------------------------ Databases
+  /databases/types:
+    get:
+      tags: [Databases]
+      summary: Supported database engines and versions
+      responses:
+        '200': { description: Catalog }
+  /databases:
+    get:
+      tags: [Databases]
+      summary: List managed databases
+      responses:
+        '200':
+          description: Databases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  databases: { type: array, items: { $ref: '#/components/schemas/Database' } }
+    post:
+      tags: [Databases]
+      summary: Provision a managed database on a worker node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id, name, type]
+              properties:
+                project_id: { type: string }
+                name: { type: string }
+                type: { type: string, enum: [postgres, mysql, mariadb, mongo, redis] }
+                version: { type: string }
+                node_id: { type: string, description: Optional manual placement }
+                cpu_limit: { type: number, minimum: 0.05 }
+                memory_limit_mb: { type: integer, minimum: 64 }
+                storage_mb: { type: integer, minimum: 128 }
+                external_access: { type: boolean, default: false }
+      responses:
+        '201': { description: Database provisioning queued }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /databases/{id}:
+    get:
+      tags: [Databases]
+      summary: Database detail with connection info (password never included)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Database detail }
+    patch:
+      tags: [Databases]
+      summary: Update database resource limits
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Databases]
+      summary: Delete a database (optional permanent data deletion with name confirmation)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: delete_volume, in: query, schema: { type: boolean } }
+        - { name: confirm, in: query, schema: { type: string, description: Required when delete_volume=true; must equal the database name } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /databases/{id}/actions/{action}:
+    post:
+      tags: [Databases]
+      summary: Database lifecycle action (start, stop, restart)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart] } }
+      responses:
+        '200': { description: Action applied }
+  /databases/{id}/logs:
+    get:
+      tags: [Databases]
+      summary: Database container log snapshot
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Logs }
+  /databases/{id}/metrics:
+    get:
+      tags: [Databases]
+      summary: Database container stats
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Stats }
+  /databases/{id}/credentials/reveal:
+    post:
+      tags: [Databases]
+      summary: Reveal the generated password/URI (audited)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: external, in: query, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username: { type: string }
+                  password: { type: string }
+                  host: { type: string }
+                  port: { type: integer }
+                  database: { type: string }
+                  uri: { type: string }
+
+  # ------------------------------------------------------------------ Domains, SSL, proxy
+  /domains:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: List domains with DNS and TLS status
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Domains
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  domains: { type: array, items: { $ref: '#/components/schemas/Domain' } }
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Create a domain route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DomainInput' }
+      responses:
+        '201': { description: Domain created and proxy applied }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /domains/{id}:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: Domain detail
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Domain }
+    patch:
+      tags: [Domains, SSL & Proxy]
+      summary: Update a domain route
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DomainInput' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Domains, SSL & Proxy]
+      summary: Delete a domain route
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /domains/{id}/verify-dns:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Resolve DNS records against the node's public IP and live-verify the served TLS certificate
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: DNS verification result (verification) and live certificate verification result (certificate_verification)
+  /domains/{id}/verify-certificate:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Perform a verified TLS handshake to the domain on port 443 (chain, hostname, expiry, imported cert match)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Certificate verification result }
+  /domains/{id}/apply:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Re-apply the proxy configuration for this domain on its node and verify DNS + certificate
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Applied with DNS and certificate verification results }
+  /ssl/certificates:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: List managed (Caddy) and imported certificates
+      responses:
+        '200':
+          description: Certificates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  certificates: { type: array, items: { $ref: '#/components/schemas/Certificate' } }
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Import a PEM certificate and private key (encrypted at rest)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain, certificate_pem, private_key_pem]
+              properties:
+                domain: { type: string, description: Covered by the certificate SAN (wildcards allowed) }
+                certificate_pem: { type: string }
+                private_key_pem: { type: string }
+                chain_pem: { type: string }
+      responses:
+        '201': { description: Imported }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ssl/certificates/{id}:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: Certificate detail and domains using it
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Certificate }
+    delete:
+      tags: [Domains, SSL & Proxy]
+      summary: Delete an imported certificate
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /ssl/certificates/{id}/renew:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Re-apply configuration and refresh ACME certificate status
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Refreshed }
+  /ssl/certificates/{id}/verify:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Live-verify the served certificate on every domain using this certificate
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Verification results per domain }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /proxy/configs:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: Per-node proxy configuration status
+      responses:
+        '200': { description: Configs }
+  /proxy/nodes/{nodeId}/config:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: Rendered proxy routes, checksum and live Caddy status for a node
+      parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Proxy config }
+  /proxy/nodes/{nodeId}/apply:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Render and push the Caddy configuration to a node
+      parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Applied }
+  /networking:
+    get:
+      tags: [Domains, SSL & Proxy]
+      summary: Networking overview per node (addresses, domains, container/DB counts, proxy state)
+      responses:
+        '200': { description: Overview }
+
+  # ------------------------------------------------------------------ Security
+  /firewall:
+    get:
+      tags: [Security]
+      summary: Firewall rules and live UFW status for a node
+      parameters:
+        - { name: node_id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Firewall state }
+  /firewall/rules:
+    post:
+      tags: [Security]
+      summary: Create a firewall rule (rules blocking SSH are rejected)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, port_start]
+              properties:
+                node_id: { type: string }
+                name: { type: string }
+                action: { type: string, enum: [allow, deny, limit], default: allow }
+                protocol: { type: string, enum: [tcp, udp], default: tcp }
+                port_start: { type: integer, minimum: 1, maximum: 65535 }
+                port_end: { type: integer, minimum: 1, maximum: 65535 }
+                source: { type: string, default: any }
+      responses:
+        '201': { description: Rule created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /firewall/rules/{id}:
+    delete:
+      tags: [Security]
+      summary: Delete a firewall rule
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /firewall/nodes/{nodeId}/apply:
+    post:
+      tags: [Security]
+      summary: Apply the stored ruleset to a node with validated ufw arguments
+      parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Applied }
+  /ssh-keys:
+    get:
+      tags: [Security]
+      summary: List stored SSH public keys
+      responses:
+        '200': { description: Keys }
+    post:
+      tags: [Security]
+      summary: Add an SSH key (private key optional, encrypted at rest, never returned)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, public_key]
+              properties:
+                name: { type: string }
+                public_key: { type: string }
+                private_key: { type: string }
+      responses:
+        '201': { description: Key added }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ssh-keys/{id}:
+    delete:
+      tags: [Security]
+      summary: Delete an SSH key
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /ssh-keys/sync:
+    post:
+      tags: [Security]
+      summary: Write all stored public keys to the lowkey user's authorized_keys on a node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id]
+              properties:
+                node_id: { type: string }
+      responses:
+        '200': { description: Synced }
+  /security/events:
+    get:
+      tags: [Security]
+      summary: Security-relevant audit events with a 24h summary
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Events and summary }
+
+  # ------------------------------------------------------------------ Developer tools
+  /integrations/github:
+    get:
+      tags: [Developer tools]
+      summary: GitHub App configuration (secrets never returned)
+      responses:
+        '200': { description: Integration state }
+    put:
+      tags: [Developer tools]
+      summary: Save GitHub App ID, slug, private key and webhook secret (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [app_id, slug]
+              properties:
+                app_id: { type: integer }
+                slug: { type: string }
+                client_id: { type: string }
+                client_secret: { type: string }
+                private_key: { type: string }
+                webhook_secret: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Developer tools]
+      summary: Remove the GitHub integration
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /integrations/github/install-url:
+    get:
+      tags: [Developer tools]
+      summary: Signed GitHub App installation URL
+      responses:
+        '200': { description: URL }
+  /integrations/github/repos:
+    get:
+      tags: [Developer tools]
+      summary: Repositories accessible to the installation
+      responses:
+        '200': { description: Repositories }
+  /integrations/github/repos/{owner}/{repo}/branches:
+    get:
+      tags: [Developer tools]
+      summary: Branches of a repository
+      parameters:
+        - { name: owner, in: path, required: true, schema: { type: string } }
+        - { name: repo, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Branches }
+  /registries:
+    get:
+      tags: [Developer tools]
+      summary: List container registries
+      responses:
+        '200': { description: Registries }
+    post:
+      tags: [Developer tools]
+      summary: Add a registry (credentials encrypted at rest)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, url, username, password]
+              properties:
+                name: { type: string }
+                url: { type: string, description: Host only, e.g. ghcr.io }
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '201': { description: Registry created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /registries/{id}:
+    patch:
+      tags: [Developer tools]
+      summary: Update a registry (blank password keeps the stored one)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Developer tools]
+      summary: Delete a registry
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /registries/{id}/test:
+    post:
+      tags: [Developer tools]
+      summary: Check registry reachability with stored credentials
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Reachability result }
+  /extensions:
+    get:
+      tags: [Developer tools]
+      summary: Extension catalog, installed node extensions and nodes
+      responses:
+        '200': { description: Extensions }
+  /extensions/install:
+    post:
+      tags: [Developer tools]
+      summary: Install a node-level extension on a connected node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, key]
+              properties:
+                node_id: { type: string }
+                key: { type: string }
+      responses:
+        '200': { description: Installed }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /files/volumes:
+    get:
+      tags: [Developer tools]
+      summary: List volumes available to the file manager
+      parameters:
+        - { name: node_id, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Volumes }
+  /files/list:
+    get:
+      tags: [Developer tools]
+      summary: List a directory inside a volume (confined to the volume root on the agent)
+      parameters:
+        - { name: volume_id, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Directory entries and usage }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /files/read:
+    get:
+      tags: [Developer tools]
+      summary: Read a file inside a volume
+      parameters:
+        - { name: volume_id, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: File content }
+  /files/write:
+    put:
+      tags: [Developer tools]
+      summary: Write a file (base64 content) inside a volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [volume_id, path, content]
+              properties:
+                volume_id: { type: string }
+                path: { type: string }
+                content: { type: string, contentEncoding: base64 }
+                append: { type: boolean, default: false }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /files/mkdir:
+    post:
+      tags: [Developer tools]
+      summary: Create a directory inside a volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [volume_id, path]
+              properties:
+                volume_id: { type: string }
+                path: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /files/rename:
+    post:
+      tags: [Developer tools]
+      summary: Rename or move a file or directory inside a volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [volume_id, from, to]
+              properties:
+                volume_id: { type: string }
+                from: { type: string }
+                to: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /files/chmod:
+    post:
+      tags: [Developer tools]
+      summary: Change Unix permissions inside a volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [volume_id, path, mode]
+              properties:
+                volume_id: { type: string }
+                path: { type: string }
+                mode: { type: string, pattern: '^0?[0-7]{3,4}$' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /files:
+    delete:
+      tags: [Developer tools]
+      summary: Delete a file or directory inside a volume
+      parameters:
+        - { name: volume_id, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: recursive, in: query, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /webhooks:
+    get:
+      tags: [Developer tools]
+      summary: List outgoing webhooks (secrets never returned)
+      responses:
+        '200': { description: Webhooks }
+    post:
+      tags: [Developer tools]
+      summary: Create an outgoing webhook (SSRF-checked URL; secret generated when omitted and shown once)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, url]
+              properties:
+                name: { type: string }
+                url: { type: string, format: uri }
+                secret: { type: string }
+                events:
+                  type: array
+                  items: { type: string, enum: ['*', deployment.succeeded, deployment.failed, backup.succeeded, backup.failed, restore.succeeded, restore.failed, cron.succeeded, cron.failed, alert.triggered, alert.resolved] }
+                enabled: { type: boolean, default: true }
+      responses:
+        '201': { description: Webhook created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /webhooks/{id}:
+    patch:
+      tags: [Developer tools]
+      summary: Update an outgoing webhook
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Developer tools]
+      summary: Delete an outgoing webhook
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /webhooks/{id}/test:
+    post:
+      tags: [Developer tools]
+      summary: Deliver a signed test event
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '502': { $ref: '#/components/responses/BadRequest' }
+  /webhooks/deliveries:
+    get:
+      tags: [Developer tools]
+      summary: Recent webhook delivery attempts
+      parameters:
+        - { name: webhook_id, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200': { description: Deliveries }
+
+  # ------------------------------------------------------------------ Operations
+  /monitoring/overview:
+    get:
+      tags: [Operations]
+      summary: Node health, active/resolved alerts, thresholds and the last hour of cluster metrics
+      responses:
+        '200': { description: Overview }
+  /alerts:
+    get:
+      tags: [Operations]
+      summary: List alerts
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, acknowledged, resolved, all] } }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200':
+          description: Alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  alerts: { type: array, items: { $ref: '#/components/schemas/Alert' } }
+  /alerts/{id}/acknowledge:
+    post:
+      tags: [Operations]
+      summary: Acknowledge an active alert
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /alerts/{id}/resolve:
+    post:
+      tags: [Operations]
+      summary: Resolve an alert manually
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /logs:
+    get:
+      tags: [Operations]
+      summary: System logs with filtering
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: level, in: query, schema: { type: string, enum: [debug, info, warn, error] } }
+        - { name: node_id, in: query, schema: { type: string } }
+        - { name: application_id, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Log entries }
+  /logs/export:
+    get:
+      tags: [Operations]
+      summary: Export up to 5,000 matching log entries as plain text
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: level, in: query, schema: { type: string } }
+        - { name: node_id, in: query, schema: { type: string } }
+        - { name: application_id, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Log file
+          content:
+            text/plain:
+              schema: { type: string }
+  /backups:
+    get:
+      tags: [Operations]
+      summary: List backups
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200':
+          description: Backups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  backups: { type: array, items: { $ref: '#/components/schemas/Backup' } }
+    post:
+      tags: [Operations]
+      summary: Start a platform, database or volume backup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type: { type: string, enum: [platform, database, volume] }
+                target_id: { type: string, description: Database or volume ID (required for those types) }
+                storage: { type: string, enum: [local, s3], default: local }
+                s3: { $ref: '#/components/schemas/S3Config' }
+      responses:
+        '202': { description: Backup queued }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /backups/{id}:
+    get:
+      tags: [Operations]
+      summary: Backup detail
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Backup }
+    delete:
+      tags: [Operations]
+      summary: Delete a backup (and its archive where the platform can reach it)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /backups/{id}/verify:
+    post:
+      tags: [Operations]
+      summary: Recompute the archive checksum and compare it with the recorded SHA-256
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: Verified
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified: { type: boolean }
+                  sha256: { type: string }
+        '422': { $ref: '#/components/responses/BadRequest' }
+  /backups/{id}/restore:
+    post:
+      tags: [Operations]
+      summary: Restore a verified, completed database or volume backup (name confirmation required)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: { type: string, description: Must exactly equal the backup name }
+      responses:
+        '202': { description: Restore queued }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /backups/{id}/download:
+    get:
+      tags: [Operations]
+      summary: Download a local platform backup archive (admin)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: Archive file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /backup-schedules:
+    get:
+      tags: [Operations]
+      summary: List backup schedules
+      responses:
+        '200': { description: Schedules }
+    post:
+      tags: [Operations]
+      summary: Create a backup schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupScheduleInput' }
+      responses:
+        '201': { description: Schedule created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /backup-schedules/{id}:
+    patch:
+      tags: [Operations]
+      summary: Update a backup schedule
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackupScheduleInput' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Operations]
+      summary: Delete a backup schedule
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /notification-channels:
+    get:
+      tags: [Operations]
+      summary: List notification channels (secret configuration never returned)
+      responses:
+        '200': { description: Channels }
+    post:
+      tags: [Operations]
+      summary: Create a notification channel (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationChannelInput' }
+      responses:
+        '201': { description: Channel created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /notification-channels/{id}:
+    patch:
+      tags: [Operations]
+      summary: Update a notification channel (admin)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Operations]
+      summary: Delete a notification channel (admin)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /notification-channels/{id}/test:
+    post:
+      tags: [Operations]
+      summary: Send a test notification through a channel (admin)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '502': { $ref: '#/components/responses/BadRequest' }
+
+  # ------------------------------------------------------------------ Templates
+  /templates:
+    get:
+      tags: [Templates]
+      summary: One-click application templates
+      responses:
+        '200': { description: Templates }
+  /templates/{key}/deploy:
+    post:
+      tags: [Templates]
+      summary: Create and deploy an application from a template
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id, name]
+              properties:
+                project_id: { type: string }
+                environment_id: { type: string }
+                name: { type: string }
+                node_id: { type: string }
+                domain: { type: string }
+      responses:
+        '201': { description: Application created and deployment queued }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------------ WebSockets
+  /ws/events:
+    get:
+      tags: [WebSockets]
+      summary: Multiplexed realtime events (deployments, nodes, notifications, alerts, …)
+      parameters:
+        - { name: topics, in: query, schema: { type: string, description: Comma-separated topics } }
+      responses:
+        '101': { description: Switching protocols (WebSocket). Requires an allowed Origin header. }
+  /ws/logs:
+    get:
+      tags: [WebSockets]
+      summary: Live container log stream (application, worker, database or node container)
+      parameters:
+        - { name: application_id, in: query, schema: { type: string } }
+        - { name: worker_id, in: query, schema: { type: string } }
+        - { name: database_id, in: query, schema: { type: string } }
+        - { name: node_id, in: query, schema: { type: string } }
+        - { name: container, in: query, schema: { type: string } }
+        - { name: tail, in: query, schema: { type: integer, default: 200 } }
+      responses:
+        '101': { description: Switching protocols (WebSocket) }
+  /ws/terminal:
+    get:
+      tags: [WebSockets]
+      summary: Interactive container terminal (requires operate permission; audited)
+      parameters:
+        - { name: node_id, in: query, required: true, schema: { type: string } }
+        - { name: container, in: query, required: true, schema: { type: string } }
+      responses:
+        '101': { description: Switching protocols (WebSocket) }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: lk_session
+      description: HttpOnly session cookie. Mutations with cookie auth also require the X-CSRF-Token header.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 'API token: Authorization: Bearer lk_<prefix>_<secret>'
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+  responses:
+    Ok:
+      description: Success
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok: { type: boolean, const: true }
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Not authenticated (or invalid credentials)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Authenticated but lacking permission (or CSRF token invalid)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: The request conflicts with the current state
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationError:
+      description: Validation failed; `fields` lists per-field messages
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields:
+              type: object
+              additionalProperties: { type: string }
+    Role:
+      type: string
+      enum: [owner, admin, operator, viewer]
+    Permission:
+      type: string
+      enum: [read, deploy, operate, manage, admin]
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        version: { type: string }
+        time: { type: string, format: date-time }
+        checks: { type: object, additionalProperties: { type: string } }
+    Administrator:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        totp_enabled: { type: boolean }
+        is_active: { type: boolean }
+        last_login_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Session:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        admin_id: { type: string }
+        ip: { type: string }
+        user_agent: { type: string }
+        expires_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    ApiToken:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        admin_id: { type: string }
+        name: { type: string }
+        token_prefix: { type: string }
+        scopes: { type: array, items: { type: string } }
+        expires_at: { type: [string, 'null'], format: date-time }
+        last_used_at: { type: [string, 'null'], format: date-time }
+        revoked_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    PlatformSettings:
+      type: object
+      properties:
+        platform_name: { type: string }
+        workspace_name: { type: string }
+        alert_thresholds:
+          type: object
+          properties:
+            cpu_percent: { type: integer, minimum: 10, maximum: 100 }
+            memory_percent: { type: integer, minimum: 10, maximum: 100 }
+            disk_percent: { type: integer, minimum: 10, maximum: 100 }
+            ssl_expiry_days: { type: integer, minimum: 1, maximum: 90 }
+            offline_after_seconds: { type: integer, minimum: 30, maximum: 900 }
+            deployment_timeout_minutes: { type: integer, minimum: 5, maximum: 240 }
+        metrics_retention_days: { type: integer, minimum: 1, maximum: 90 }
+        log_retention_days: { type: integer, minimum: 1, maximum: 365 }
+        audit_retention_days: { type: integer, minimum: 7, maximum: 3650 }
+        backup_retention_days: { type: integer, minimum: 1, maximum: 3650 }
+        allow_private_webhooks: { type: boolean }
+        acme_email: { type: string }
+        update_channel: { type: string, enum: [stable, beta] }
+        installer_domain: { type: string }
+    SystemInfo:
+      type: object
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        build_date: { type: string }
+        channel: { type: string }
+        environment: { type: string }
+        public_url: { type: string }
+        secure_transport: { type: boolean }
+        uptime_seconds: { type: integer }
+        database_ok: { type: boolean }
+        redis_ok: { type: boolean }
+        agent_gateway:
+          type: object
+          properties:
+            connected_agents: { type: integer }
+            public_url: { type: string }
+        host:
+          type: object
+          properties:
+            hostname: { type: string }
+            os: { type: string }
+            arch: { type: string }
+        paths:
+          type: object
+          properties:
+            data_dir: { type: string }
+            config_dir: { type: string }
+            backup_dir: { type: string }
+        update_manifest_configured: { type: boolean }
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        app_count: { type: integer }
+        running_apps: { type: integer }
+        database_count: { type: integer }
+        worker_count: { type: integer }
+        deployment_count: { type: integer }
+    ApplicationInput:
+      type: object
+      required: [project_id, name]
+      properties:
+        project_id: { type: string }
+        environment_id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        source_type: { type: string, enum: [git, image, compose, upload, cli, template] }
+        build_method: { type: string, enum: [auto, dockerfile, compose, railpack, nixpacks, image, buildpack] }
+        repo_url: { type: string }
+        repo_branch: { type: string }
+        base_directory: { type: string }
+        docker_image: { type: string }
+        docker_tag: { type: string }
+        runtime: { type: string }
+        runtime_version: { type: string }
+        build_command: { type: string }
+        start_command: { type: string }
+        install_command: { type: string }
+        publish_directory: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535, default: 3000 }
+        health_check_path: { type: string, default: / }
+        replicas: { type: integer, minimum: 0, maximum: 20, default: 1 }
+        cpu_limit: { type: number }
+        memory_limit_mb: { type: integer }
+        node_id: { type: string }
+        node_selector: { type: object, additionalProperties: { type: string } }
+        location: { type: string }
+        extensions: { type: array, items: { type: string } }
+        run_as_user: { type: string }
+        auto_deploy: { type: boolean }
+        domain: { type: string }
+    Application:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string }
+        environment_id: { type: string }
+        project_name: { type: string }
+        environment_name: { type: string }
+        name: { type: string }
+        status: { type: string }
+        source_type: { type: string }
+        build_method: { type: string }
+        repo_url: { type: string }
+        repo_branch: { type: string }
+        docker_image: { type: string }
+        docker_tag: { type: string }
+        runtime: { type: string }
+        port: { type: integer }
+        replicas: { type: integer }
+        replica_count: { type: integer }
+        node_id: { type: string }
+        node_name: { type: string }
+        domain: { type: string }
+        public_port: { type: integer, nullable: true, description: Random public host port published for default IP:port access }
+        default_url: { type: string, nullable: true, description: Default access URL (http://<node public ip>:<random port>) assigned when deployment completes }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Deployment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        application_id: { type: string }
+        application_name: { type: string }
+        project_id: { type: string }
+        node_id: { type: string }
+        node_name: { type: string }
+        status: { type: string, enum: [queued, building, deploying, running, failed, cancelled] }
+        trigger: { type: string }
+        commit_sha: { type: string }
+        image_ref: { type: string }
+        error: { type: string }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    EnvVar:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        application_id: { type: string }
+        key: { type: string }
+        value: { type: string, description: Masked for secret variables }
+        is_secret: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Worker:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        application_id: { type: string }
+        application_name: { type: string }
+        project_id: { type: string }
+        name: { type: string }
+        command: { type: string }
+        status: { type: string }
+        replicas: { type: integer }
+        node_id: { type: string }
+        created_at: { type: string, format: date-time }
+    CronJob:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        application_id: { type: string }
+        application_name: { type: string }
+        name: { type: string }
+        schedule: { type: string }
+        timezone: { type: string }
+        command: { type: string }
+        enabled: { type: boolean }
+        last_run_at: { type: string, format: date-time }
+        next_run_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    Node:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        public_ip: { type: string }
+        private_ip: { type: string }
+        ssh_port: { type: integer }
+        agent_port: { type: integer }
+        location: { type: string }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+        labels: { type: object, additionalProperties: { type: string } }
+        status: { type: string, enum: [pending, online, offline, disabled, maintenance] }
+        connected: { type: boolean }
+        maintenance_mode: { type: boolean }
+        drain: { type: boolean }
+        schedulable: { type: boolean }
+        agent_version: { type: string }
+        os_info: { type: string }
+        arch: { type: string }
+        hostname: { type: string }
+        docker_version: { type: string }
+        capabilities: { type: object, additionalProperties: { type: boolean } }
+        cpu_cores: { type: integer }
+        last_heartbeat_at: { type: string, format: date-time }
+        enrolled_at: { type: string, format: date-time }
+        usage:
+          type: object
+          properties:
+            cpu_percent: { type: number }
+            mem_used_mb: { type: integer }
+            mem_total_mb: { type: integer }
+            disk_used_mb: { type: integer }
+            disk_total_mb: { type: integer }
+            container_count: { type: integer }
+            running_containers: { type: integer }
+        app_count: { type: integer }
+        database_count: { type: integer }
+    Container:
+      type: object
+      properties:
+        docker_id: { type: string }
+        container_name: { type: string }
+        image: { type: string }
+        state: { type: string }
+        status: { type: string }
+        kind: { type: string, enum: [app, database, worker, proxy, other] }
+        application_id: { type: string }
+        database_id: { type: string }
+        worker_id: { type: string }
+        ports:
+          type: array
+          items:
+            type: object
+            properties:
+              host_ip: { type: string }
+              host_port: { type: integer }
+              container_port: { type: integer }
+              protocol: { type: string }
+    ContainerStat:
+      type: object
+      properties:
+        container: { type: string }
+        cpu_percent: { type: number }
+        mem_used_mb: { type: number }
+        mem_limit_mb: { type: number }
+        mem_percent: { type: number }
+        net_rx_bytes: { type: number }
+        net_tx_bytes: { type: number }
+        restarts: { type: integer }
+        state: { type: string }
+    Database:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string }
+        project_name: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [postgres, mysql, mariadb, mongo, redis] }
+        version: { type: string }
+        status: { type: string }
+        node_id: { type: string }
+        node_name: { type: string }
+        container_name: { type: string }
+        internal_port: { type: integer }
+        external_access: { type: boolean }
+        external_port: { type: integer }
+        cpu_limit: { type: number }
+        memory_limit_mb: { type: integer }
+        storage_mb: { type: integer }
+        created_at: { type: string, format: date-time }
+    DomainInput:
+      type: object
+      required: [domain]
+      properties:
+        domain: { type: string }
+        application_id: { type: string }
+        service_name: { type: string }
+        upstream_url: { type: string }
+        upstream_port: { type: integer }
+        redirect_to: { type: string }
+        redirect_code: { type: integer, enum: [301, 302, 307, 308] }
+        ssl_mode: { type: string, enum: [auto, letsencrypt, custom, none], default: auto }
+        certificate_id: { type: string }
+        proxy_config:
+          type: object
+          properties:
+            headers: { type: object, additionalProperties: { type: string } }
+            body_limit_mb: { type: integer }
+            timeout_sec: { type: integer }
+            basic_auth:
+              type: object
+              properties:
+                username: { type: string }
+                password: { type: string }
+        node_id: { type: string }
+    Domain:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        domain: { type: string }
+        application_id: { type: string }
+        application_name: { type: string }
+        node_id: { type: string }
+        node_name: { type: string }
+        upstream_url: { type: string }
+        upstream_port: { type: integer }
+        redirect_to: { type: string }
+        redirect_code: { type: integer }
+        ssl_mode: { type: string }
+        certificate_id: { type: string }
+        proxy_config: { type: object, additionalProperties: true }
+        status: { type: string }
+        dns_status: { type: string }
+        dns_message: { type: string }
+        dns_records: { type: array, items: { type: object, additionalProperties: true } }
+        dns_checked_at: { type: string, format: date-time, nullable: true }
+        cert_verified: { type: boolean, description: Whether the certificate served live on https://<domain> passed verification }
+        cert_checked_at: { type: string, format: date-time, nullable: true }
+        cert_issuer: { type: string, nullable: true }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
+    Certificate:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        domain: { type: string }
+        provider: { type: string, enum: [letsencrypt, custom] }
+        status: { type: string }
+        issued_at: { type: string, format: date-time }
+        not_after: { type: string, format: date-time }
+        auto_renew: { type: boolean }
+        domain_count: { type: integer }
+        verified: { type: boolean, description: Result of the last live TLS verification }
+        checked_at: { type: string, format: date-time, nullable: true }
+        issuer: { type: string, nullable: true }
+        last_error: { type: string }
+    S3Config:
+      type: object
+      required: [endpoint, bucket, access_key, secret_key]
+      properties:
+        endpoint: { type: string }
+        region: { type: string }
+        bucket: { type: string }
+        access_key: { type: string }
+        secret_key: { type: string }
+        use_ssl: { type: boolean, default: true }
+        prefix: { type: string }
+    Backup:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        type: { type: string, enum: [platform, database, volume] }
+        target_id: { type: string }
+        node_id: { type: string }
+        storage: { type: string, enum: [local, s3] }
+        file_name: { type: string }
+        size_bytes: { type: integer }
+        checksum_sha256: { type: string }
+        status: { type: string }
+        verified: { type: boolean }
+        verified_at: { type: string, format: date-time }
+        error: { type: string }
+        schedule_id: { type: string }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        target_name: { type: string }
+        node_name: { type: string }
+    BackupScheduleInput:
+      type: object
+      required: [name, type, cron]
+      properties:
+        name: { type: string }
+        type: { type: string, enum: [platform, database, volume] }
+        target_id: { type: string }
+        cron: { type: string }
+        timezone: { type: string, default: UTC }
+        storage: { type: string, enum: [local, s3], default: local }
+        retention_days: { type: integer, minimum: 1, maximum: 3650, default: 14 }
+        enabled: { type: boolean, default: true }
+        s3: { $ref: '#/components/schemas/S3Config' }
+    NotificationChannelInput:
+      type: object
+      required: [name, kind]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [webhook, slack, discord, email] }
+        events:
+          type: array
+          description: Notification categories
+          items: { type: string, enum: ['*', deployment, backup, database, cron, alert] }
+        enabled: { type: boolean, default: true }
+        config:
+          type: object
+          description: 'webhook: {url, secret}; slack/discord: {webhook_url}; email: {smtp_host, smtp_port, username, password, from, to[], use_tls}'
+          additionalProperties: true
+    Alert:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        severity: { type: string, enum: [warning, critical] }
+        node_id: { type: string }
+        application_id: { type: string }
+        title: { type: string }
+        message: { type: string }
+        status: { type: string, enum: [active, acknowledged, resolved] }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time }
+    Notification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [info, success, warning, error] }
+        category: { type: string }
+        title: { type: string }
+        message: { type: string }
+        link: { type: string }
+        read_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    AuditLog:
+      type: object
+      properties:
+        id: { type: integer }
+        ts: { type: string, format: date-time }
+        admin_id: { type: string }
+        actor_type: { type: string }
+        actor_label: { type: string }
+        action: { type: string }
+        resource_type: { type: string }
+        resource_id: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        ip: { type: string }
+        user_agent: { type: string }
+    SearchItem:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string }
+        subtitle: { type: string }
+    ClusterMetricPoint:
+      type: object
+      properties:
+        ts: { type: string, format: date-time }
+        cpu_percent: { type: number }
+        mem_used_mb: { type: integer }
+        mem_total_mb: { type: integer }
+        disk_used_mb: { type: integer }
+        disk_total_mb: { type: integer }
+    DashboardSummary:
+      type: object
+      properties:
+        stats:
+          type: object
+          properties:
+            applications_total: { type: integer }
+            applications_running: { type: integer }
+            deployments_today: { type: integer }
+            deployments_failed_today: { type: integer }
+            nodes_total: { type: integer }
+            nodes_online: { type: integer }
+            databases_total: { type: integer }
+            databases_running: { type: integer }
+            workers_total: { type: integer }
+            cron_jobs_enabled: { type: integer }
+            domains_total: { type: integer }
+            active_alerts: { type: integer }
+            unread_notifications: { type: integer }
+            cpu_cores_total: { type: integer }
+            memory_total_mb: { type: integer }
+        usage:
+          type: object
+          properties:
+            cpu_percent: { type: number }
+            mem_used_mb: { type: integer }
+            mem_total_mb: { type: integer }
+            disk_used_mb: { type: integer }
+            disk_total_mb: { type: integer }
+        resources:
+          type: object
+          properties:
+            range: { type: string }
+            series: { type: array, items: { $ref: '#/components/schemas/ClusterMetricPoint' } }
+        nodes: { type: array, items: { type: object, additionalProperties: true } }
+        recent_deployments: { type: array, items: { $ref: '#/components/schemas/Deployment' } }
+        recent_activity: { type: array, items: { $ref: '#/components/schemas/AuditLog' } }
+        alerts: { type: array, items: { $ref: '#/components/schemas/Alert' } }
+        generated_at: { type: string, format: date-time }

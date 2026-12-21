@@ -356,9 +356,24 @@ func (s *Server) handleCreateDomain(c *gin.Context) {
 		return
 	}
 	s.audit(c, "domain.created", "domain", created.ID, map[string]any{"domain": created.Domain, "application_id": created.ApplicationID, "ssl_mode": created.SSLMode})
-	resp := gin.H{"domain": created}
+	var proxyWarning *string
 	if warn := s.syncDomainProxy(c, created, principal(c)); warn != nil {
-		resp["proxy_warning"] = *warn
+		proxyWarning = warn
+	}
+	// Run a real DNS check against the assigned node right away. Live TLS
+	// certificate verification runs on the verify endpoint, when the domain is
+	// applied and from the periodic verifier (ACME issuance is asynchronous).
+	dnsRes := s.o.VerifyDomainDNS(ctx, created)
+	if err := s.o.ApplyDNSVerification(ctx, created, dnsRes); err != nil {
+		s.internal(c, err)
+		return
+	}
+	if fresh, ferr := s.st.DomainByID(ctx, created.ID); ferr == nil {
+		created = fresh
+	}
+	resp := gin.H{"domain": created, "dns_verification": dnsRes}
+	if proxyWarning != nil {
+		resp["proxy_warning"] = *proxyWarning
 	}
 	c.JSON(http.StatusCreated, resp)
 }
@@ -438,6 +453,18 @@ func (s *Server) handleUpdateDomain(c *gin.Context) {
 	if warn := s.syncDomainProxy(c, updated, principal(c)); warn != nil {
 		msgs = append(msgs, *warn)
 	}
+	// Re-check DNS for the updated domain/node. UpdateDomain cleared the previous
+	// certificate verification so the next check reflects the new configuration.
+	dnsRes := s.o.VerifyDomainDNS(ctx, updated)
+	if err := s.o.ApplyDNSVerification(ctx, updated, dnsRes); err != nil {
+		s.internal(c, err)
+		return
+	}
+	if fresh, ferr := s.st.DomainByID(ctx, updated.ID); ferr == nil {
+		updated = fresh
+	}
+	resp["domain"] = updated
+	resp["dns_verification"] = dnsRes
 	if len(msgs) > 0 {
 		resp["proxy_warning"] = strings.Join(msgs, "; ")
 	}
@@ -476,20 +503,41 @@ func (s *Server) handleDeleteDomain(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// POST /api/v1/domains/:id/verify-dns
+// POST /api/v1/domains/:id/verify-dns — real DNS check plus live TLS certificate
+// verification against the domain's HTTPS endpoint.
 func (s *Server) handleVerifyDomainDNS(c *gin.Context) {
+	if !s.require(c, authz.PermOperate) {
+		return
+	}
 	ctx := c.Request.Context()
 	dom, err := s.st.DomainByID(ctx, c.Param("id"))
 	if err != nil {
 		s.storeErr(c, err, "domain")
 		return
 	}
-	res := s.o.VerifyDomainDNS(ctx, dom)
-	if err := s.o.ApplyDNSVerification(ctx, dom, res); err != nil {
+	dnsRes, certRes := s.o.VerifyAndApplyDomain(ctx, dom)
+	c.JSON(http.StatusOK, gin.H{"verification": dnsRes, "certificate_verification": certRes})
+}
+
+// POST /api/v1/domains/:id/verify-certificate — performs a live verified TLS
+// handshake to <domain>:443 (SNI, chain, hostname, expiry) and compares the
+// served certificate with the imported certificate when SSL mode is custom.
+func (s *Server) handleVerifyDomainCertificate(c *gin.Context) {
+	if !s.require(c, authz.PermOperate) {
+		return
+	}
+	ctx := c.Request.Context()
+	dom, err := s.st.DomainByID(ctx, c.Param("id"))
+	if err != nil {
+		s.storeErr(c, err, "domain")
+		return
+	}
+	res := s.o.VerifyDomainCertificate(ctx, dom)
+	if err := s.o.ApplyCertificateVerification(ctx, dom, res); err != nil {
 		s.internal(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"verification": res})
+	c.JSON(http.StatusOK, gin.H{"certificate_verification": res})
 }
 
 // POST /api/v1/domains/:id/apply
@@ -513,7 +561,8 @@ func (s *Server) handleApplyDomain(c *gin.Context) {
 		return
 	}
 	s.audit(c, "domain.proxy_applied", "domain", dom.ID, map[string]any{"domain": dom.Domain, "node_id": *dom.NodeID})
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	dnsRes, certRes := s.o.VerifyAndApplyDomain(ctx, dom)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "verification": dnsRes, "certificate_verification": certRes})
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +582,7 @@ func certPublicJSON(cert *store.SSLCertificate) gin.H {
 	return gin.H{
 		"id": cert.ID, "domain": cert.Domain, "provider": cert.Provider, "challenge": cert.Challenge, "auto_renew": cert.AutoRenew,
 		"status": status, "not_before": cert.NotBefore, "not_after": cert.NotAfter, "issued_at": cert.IssuedAt, "last_error": cert.LastError,
+		"verified": cert.Verified, "checked_at": cert.CheckedAt, "issuer": cert.Issuer,
 		"has_private_key": cert.KeyEncrypted != nil && *cert.KeyEncrypted != "", "created_at": cert.CreatedAt, "updated_at": cert.UpdatedAt,
 	}
 }
@@ -724,17 +774,103 @@ func (s *Server) handleRenewCertificate(c *gin.Context) {
 			}
 		}
 	}
+	// Live-verify every domain that uses this certificate so the response and the
+	// SSL page reflect the certificate actually served on port 443.
+	var liveVerified int
+	var liveErrs []string
+	if drows, derr := s.st.Pool.Query(ctx, `SELECT id FROM domains WHERE certificate_id = $1`, cert.ID); derr == nil {
+		var domainIDs []string
+		for drows.Next() {
+			var id string
+			if drows.Scan(&id) == nil {
+				domainIDs = append(domainIDs, id)
+			}
+		}
+		drows.Close()
+		for _, id := range domainIDs {
+			dom, derr := s.st.DomainByID(ctx, id)
+			if derr != nil {
+				continue
+			}
+			res := s.o.VerifyDomainCertificate(ctx, dom)
+			if err := s.o.ApplyCertificateVerification(ctx, dom, res); err != nil {
+				continue
+			}
+			if res.Verified {
+				liveVerified++
+			} else if res.Message != "" {
+				liveErrs = append(liveErrs, dom.Domain+": "+res.Message)
+			}
+		}
+	}
 	s.audit(c, "ssl.certificate_reapplied", "ssl_certificate", cert.ID, map[string]any{"domain": cert.Domain})
 	if len(errs) > 0 {
 		s.agentErr(c, errors.New(strings.Join(errs, "; ")))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "note": "Configuration pushed. Caddy requests or renews automatic certificates on demand; certificate status is refreshed from the node."})
+	verified := liveVerified > 0 && len(liveErrs) == 0
+	note := "Configuration pushed. Caddy requests or renews automatic certificates on demand; certificate status is refreshed from the node."
+	if verified {
+		note = "Configuration pushed and the served certificate was verified live for the domain."
+	} else if len(liveErrs) > 0 {
+		note = "Configuration pushed. Live check: " + strings.Join(liveErrs, "; ")
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "note": note, "verified": verified})
 }
 
 // ---------------------------------------------------------------------------
 // Per-node proxy configs & networking overview
 // ---------------------------------------------------------------------------
+
+// POST /api/v1/ssl/certificates/:id/verify — performs a live verified TLS
+// handshake against every domain that uses this certificate and persists the
+// outcome on both the domain and the certificate record.
+func (s *Server) handleVerifyCertificate(c *gin.Context) {
+	if !s.require(c, authz.PermOperate) {
+		return
+	}
+	ctx := c.Request.Context()
+	cert, err := s.st.SSLCertificateByID(ctx, c.Param("id"))
+	if err != nil {
+		s.storeErr(c, err, "certificate")
+		return
+	}
+	all, err := s.st.ListDomains(ctx, "", "", "")
+	if err != nil {
+		s.internal(c, err)
+		return
+	}
+	results := []gin.H{}
+	var failures []string
+	attached := 0
+	for i := range all {
+		d := all[i]
+		if d.CertificateID == nil || *d.CertificateID != cert.ID {
+			continue
+		}
+		attached++
+		res := s.o.VerifyDomainCertificate(ctx, &d.Domain)
+		if err := s.o.ApplyCertificateVerification(ctx, &d.Domain, res); err != nil {
+			s.internal(c, err)
+			return
+		}
+		if !res.Verified && res.Message != "" {
+			failures = append(failures, d.Domain.Domain+": "+res.Message)
+		}
+		results = append(results, gin.H{"domain_id": d.ID, "domain": d.Domain.Domain, "certificate_verification": res})
+	}
+	if attached == 0 {
+		s.badRequest(c, "This certificate is not attached to any domain yet. Assign it to a domain first.")
+		return
+	}
+	verified := len(failures) == 0
+	msg := "Served certificate verified live on port 443."
+	if !verified {
+		msg = strings.Join(failures, " | ")
+	}
+	s.audit(c, "ssl.certificate_verified", "ssl_certificate", cert.ID, map[string]any{"domain": cert.Domain, "verified": verified})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "verified": verified, "message": msg, "results": results})
+}
 
 // GET /api/v1/proxy/configs
 func (s *Server) handleListProxyConfigs(c *gin.Context) {

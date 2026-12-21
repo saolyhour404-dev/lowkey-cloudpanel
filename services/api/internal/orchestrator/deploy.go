@@ -326,6 +326,31 @@ func (o *Orchestrator) ExecuteDeployment(ctx context.Context, deploymentID strin
 		return fail("failed to record replicas: " + err.Error())
 	}
 
+	// Default access: the agent publishes the first replica on the node's public
+	// interface with a random host port. Persist the resulting URL so the app is
+	// reachable at http://<node public ip>:<random port> right after deploy.
+	var publicPort *int
+	var defaultURL *string
+	for _, r := range result.Replicas {
+		if r.PublicHostPort > 0 {
+			p := r.PublicHostPort
+			publicPort = &p
+			if ip := strings.TrimSpace(node.PublicIP); ip != "" {
+				u := DefaultAccessURL(ip, p)
+				defaultURL = &u
+			}
+			break
+		}
+	}
+	// Compose deployments report no replicas and keep any existing value untouched;
+	// for replica-based deployments store the fresh port/URL (or clear a stale one
+	// if an older agent did not publish a public port).
+	if len(result.Replicas) > 0 {
+		if err := o.st.SetApplicationPublicAccess(dctx, app.ID, publicPort, defaultURL); err != nil {
+			o.log.Warn("store default access url", "application_id", app.ID, "error", err)
+		}
+	}
+
 	finish := store.DeploymentFinish{
 		Status:          "running",
 		ImageRef:        strPtr(result.ImageRef),
@@ -339,6 +364,9 @@ func (o *Orchestrator) ExecuteDeployment(ctx context.Context, deploymentID strin
 	}
 	_ = o.st.SetApplicationDeployment(dctx, app.ID, "running", result.ImageRef, dep.ID, deref(dep.CommitSHA))
 	_ = o.st.AppendDeploymentLog(dctx, dep.ID, fmt.Sprintf("==> Deployment successful (%s, %d replica(s))\n", result.ImageRef, len(result.Replicas)))
+	if defaultURL != nil {
+		_ = o.st.AppendDeploymentLog(dctx, dep.ID, fmt.Sprintf("==> Default access URL: %s\n", *defaultURL))
+	}
 
 	// Attach the app's domains to this node (needed for proxy rendering) and sync.
 	_, _ = o.st.Pool.Exec(dctx, `UPDATE domains SET node_id = $2, updated_at = now() WHERE application_id = $1 AND (node_id IS NULL OR node_id <> $2)`, app.ID, node.ID)
@@ -348,11 +376,18 @@ func (o *Orchestrator) ExecuteDeployment(ctx context.Context, deploymentID strin
 	}
 
 	o.publishDeploymentUpdate(dctx, dep.ID, app.ID, "running", "")
-	o.Notify(dctx, "success", "deployment", fmt.Sprintf("Deployment succeeded: %s", app.Name),
-		fmt.Sprintf("%s is running on %s", app.Name, node.Name), "/applications/"+app.ID)
-	o.FireWebhook(dctx, "deployment.succeeded", map[string]any{
+	notifyBody := fmt.Sprintf("%s is running on %s", app.Name, node.Name)
+	if defaultURL != nil {
+		notifyBody += " — " + *defaultURL
+	}
+	o.Notify(dctx, "success", "deployment", fmt.Sprintf("Deployment succeeded: %s", app.Name), notifyBody, "/applications/"+app.ID)
+	webhookData := map[string]any{
 		"application_id": app.ID, "application": app.Name, "deployment_id": dep.ID, "node": node.Name, "image": result.ImageRef,
-	})
+	}
+	if defaultURL != nil {
+		webhookData["default_url"] = *defaultURL
+	}
+	o.FireWebhook(dctx, "deployment.succeeded", webhookData)
 	return nil
 }
 
@@ -415,6 +450,8 @@ func (o *Orchestrator) buildDeploySpec(ctx context.Context, app *store.Applicati
 		Extensions:       app.Extensions,
 		ComposeFile:      app.ComposeFile,
 		ComposeContent:   deref(app.ComposeContent),
+		// Publish the first replica on a random public port for default IP:port access.
+		PublicAccess: app.Port > 0,
 	}
 
 	// Build args: stored JSON overrides plus "both"/"build" scoped env vars.

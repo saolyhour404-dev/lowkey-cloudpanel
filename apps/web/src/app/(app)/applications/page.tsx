@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Copy, ExternalLink, MoreHorizontal, Plus, RefreshCw, Rocket, Search, Trash2 } from "lucide-react";
+import { Boxes, Copy, ExternalLink, Globe, MoreHorizontal, Plus, RefreshCw, Rocket, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   Badge,
@@ -273,6 +273,21 @@ function ApplicationsContent() {
                           <DropdownMenuItem onSelect={() => deployMut.mutate(a.id)}>
                             <Rocket /> Deploy now
                           </DropdownMenuItem>
+                          {a.default_url ? (
+                            <>
+                              <DropdownMenuItem onSelect={() => window.open(a.default_url!, "_blank", "noopener,noreferrer")}>
+                                <Globe /> Open default URL
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  void navigator.clipboard.writeText(a.default_url!);
+                                  toast.success("Default URL copied", { description: a.default_url! });
+                                }}
+                              >
+                                <Copy /> Copy default URL
+                              </DropdownMenuItem>
+                            </>
+                          ) : null}
                           <DropdownMenuItem onSelect={() => { void navigator.clipboard.writeText(a.id); toast.success("Application ID copied"); }}>
                             <Copy /> Copy ID
                           </DropdownMenuItem>

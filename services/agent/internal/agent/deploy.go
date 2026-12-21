@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -680,10 +681,30 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 	if restart == "" {
 		restart = "unless-stopped"
 	}
+	// Reserve the random public port explicitly for the first replica. Giving
+	// Docker two automatic HostPort "0" bindings for the same container port makes
+	// it use the same random port for both bindings, which fails to bind.
+	publicPort := 0
+	if spec.PublicAccess {
+		p, perr := allocatePublicPort()
+		if perr != nil {
+			return nil, fmt.Errorf("allocate public port for default access: %w", perr)
+		}
+		publicPort = p
+	}
 
 	for i := 0; i < spec.Replicas; i++ {
 		name := fmt.Sprintf("%s-r%d", baseName, i)
 		portKey := fmt.Sprintf("%d/tcp", spec.Port)
+		// Every replica is reachable by Caddy on a loopback-only port. When the
+		// control plane requests public access, the first replica additionally
+		// publishes the same container port on 0.0.0.0 with a random host port so
+		// the application has a default direct URL (http://<node-ip>:<port>).
+		portBindings := []dockerapi.PortBinding{{HostIP: "127.0.0.1", HostPort: "0"}}
+		wantsPublic := spec.PublicAccess && i == 0
+		if wantsPublic {
+			portBindings = append(portBindings, dockerapi.PortBinding{HostIP: "0.0.0.0", HostPort: strconv.Itoa(publicPort)})
+		}
 		cfg := dockerapi.ContainerConfig{
 			Image:        result.ImageRef,
 			Env:          env,
@@ -695,7 +716,7 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 			},
 			HostConfig: dockerapi.HostConfig{
 				Binds:         volumes,
-				PortBindings:  map[string][]dockerapi.PortBinding{portKey: {{HostIP: "127.0.0.1", HostPort: "0"}}},
+				PortBindings:  map[string][]dockerapi.PortBinding{portKey: portBindings},
 				Memory:        memBytes,
 				MemorySwap:    memBytes,
 				NanoCpus:      int64(spec.Limits.CPUs * 1e9),
@@ -728,6 +749,18 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 			cleanup()
 			return nil, fmt.Errorf("container %s did not receive a loopback port mapping", name)
 		}
+		publicHostPort := 0
+		if wantsPublic {
+			publicHostPort = info.PublicHostPort(spec.Port)
+			if publicHostPort == 0 {
+				cleanup()
+				return nil, fmt.Errorf("container %s did not receive a public port mapping", name)
+			}
+			// Keep the default direct URL reachable: open the random high port
+			// in UFW when the host firewall is active (best effort; the control
+			// plane also includes app ports when the firewall is re-applied).
+			a.allowInboundPortBestEffort(publicHostPort)
+		}
 		progress("health", fmt.Sprintf("Waiting for replica %d/%d to become healthy", i+1, spec.Replicas), 78+int(float64(i)/float64(spec.Replicas)*15))
 		if err := a.waitHealthy(ctx, name, id, hostPort, spec.HealthCheckPath, 150*time.Second); err != nil {
 			tail, _ := a.docker.ContainerLogs(context.Background(), name, 25, false)
@@ -738,7 +771,7 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 			return nil, fmt.Errorf("replica %s failed health checks: %w", name, err)
 		}
 		result.Replicas = append(result.Replicas, protocol.ReplicaInfo{
-			Index: i, ContainerName: name, ContainerID: id, HostPort: hostPort, Status: "running",
+			Index: i, ContainerName: name, ContainerID: id, HostPort: hostPort, PublicHostPort: publicHostPort, Status: "running",
 		})
 	}
 
@@ -752,6 +785,24 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 		cancel()
 	}
 	return result, nil
+}
+
+// allocatePublicPort finds a free TCP port on 0.0.0.0 by briefly binding an
+// ephemeral port and closing it. The port is then passed explicitly to Docker
+// for the public binding of the first replica.
+func allocatePublicPort() (int, error) {
+	ln, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := ln.Close(); err != nil {
+		return 0, err
+	}
+	if port < 1 || port > 65535 {
+		return 0, errors.New("allocated public port out of range")
+	}
+	return port, nil
 }
 
 // waitHealthy polls the container and its HTTP health endpoint.

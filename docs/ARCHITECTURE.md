@@ -43,7 +43,7 @@
 | Private control plane | `lowkey-api` REST/WS (8080), PostgreSQL, Redis | Loopback only (Caddy proxies) |
 | Agent gateway | `lowkey-api` mTLS listener (8443) | Worker nodes only; mutual TLS with node certificates |
 | Worker node | Docker Engine, `lowkey-agent` | Agent has no public API; local mTLS status listener on loopback |
-| Workloads | Application / database / worker containers | Only loopback-published ports reachable by node Caddy; DB ports never published unless explicitly enabled |
+| Workloads | Application / database / worker containers | Replicas publish loopback ports for node Caddy; the first replica of each app also publishes a random public port on `0.0.0.0` as its default `http://<node-ip>:<port>` access URL (opened in UFW). DB ports are never published unless explicitly enabled |
 
 Docker sockets never leave the node. The agent is the only process with Docker access,
 and it exposes a **fixed, allow-listed command protocol** — never an arbitrary shell.
@@ -169,13 +169,16 @@ Agent
   3. detect runtime/build method (package.json, go.mod, Cargo.toml, …) with manual overrides
   4. build image: dockerfile | compose | railpack | nixpacks | image pull | generated buildpack Dockerfile
   5. stream progress events → CP → DB log + realtime hub topic `deployment:<id>`
-  6. create containers (non-root by default, cpu/mem limits, no-new-privileges, loopback-published port,
-     env vars, volumes, shared `lowkey-net` network)
-  7. health-check, then report replicas + host ports
+  6. create containers (non-root by default, cpu/mem limits, no-new-privileges, loopback port; the
+     first replica also publishes the app port on a random public host port for the default access
+     URL, env vars, volumes, shared `lowkey-net` network)
+  7. health-check, then report replicas + host/public ports
       ▼
 Control Plane
-  • marks deployment running, sets current image/deployment, updates replicas
+  • marks deployment running, sets current image/deployment, updates replicas, stores `default_url`
+    (`http://<node public ip>:<random public port>`) on the application
   • re-renders Caddy routes for all domains of the app and pushes `proxy.apply` to the node
+  • DNS and live TLS certificate verification run on demand and from a periodic job every 2 minutes
   • stops/removes previous containers (rollback keeps previous image reference for one-click rollback)
   • writes audit log, emits deployment notifications and outgoing webhooks
 ```
@@ -219,7 +222,11 @@ Manual node selection (`node_id` on the application) bypasses the scheduler.
   config per node from `domains`, `proxy_configs` and certificate records and pushes it
   via the agent.
 - **Application upstreams**: every replica publishes on `127.0.0.1:<allocated_port>`;
-  Caddy load-balances across replica ports. Ports are never bound to `0.0.0.0`.
+  Caddy load-balances across replica ports. The first replica of each application additionally
+  binds the app container port to `0.0.0.0:<random_port>`; the control plane records
+  `public_port`/`default_url` (`http://<node public ip>:<random_port>`) so a freshly deployed app is
+  reachable immediately without DNS. The random port is opened in UFW by the agent when UFW is
+  active and kept when the firewall is re-applied from the panel.
 - **Container network**: `lowkey-net` Docker bridge per node for application ↔ database
   traffic by container name. Databases publish no host ports unless external access is
   explicitly enabled (and then only the database port, with a firewall rule).

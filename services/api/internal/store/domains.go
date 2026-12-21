@@ -24,6 +24,9 @@ type Domain struct {
 	DNSCheckedAt  *time.Time      `db:"dns_checked_at" json:"dns_checked_at"`
 	Status        string          `db:"status" json:"status"`
 	LastError     *string         `db:"last_error" json:"last_error"`
+	CertVerified  bool            `db:"cert_verified" json:"cert_verified"`
+	CertCheckedAt *time.Time      `db:"cert_checked_at" json:"cert_checked_at"`
+	CertIssuer    *string         `db:"cert_issuer" json:"cert_issuer"`
 	CreatedAt     time.Time       `db:"created_at" json:"created_at"`
 	UpdatedAt     time.Time       `db:"updated_at" json:"updated_at"`
 }
@@ -40,10 +43,10 @@ type DomainWithMeta struct {
 }
 
 const domainCols = `id, domain, application_id, node_id, upstream_url, upstream_port, ssl_mode, certificate_id, redirect_to, redirect_code,
-	proxy_config, dns_status, dns_records, dns_checked_at, status, last_error, created_at, updated_at`
+	proxy_config, dns_status, dns_records, dns_checked_at, status, last_error, cert_verified, cert_checked_at, cert_issuer, created_at, updated_at`
 
 const domainColsPrefixed = `d.id, d.domain, d.application_id, d.node_id, d.upstream_url, d.upstream_port, d.ssl_mode, d.certificate_id, d.redirect_to, d.redirect_code,
-	d.proxy_config, d.dns_status, d.dns_records, d.dns_checked_at, d.status, d.last_error, d.created_at, d.updated_at`
+	d.proxy_config, d.dns_status, d.dns_records, d.dns_checked_at, d.status, d.last_error, d.cert_verified, d.cert_checked_at, d.cert_issuer, d.created_at, d.updated_at`
 
 func (s *Store) ListDomains(ctx context.Context, applicationID, nodeID, search string) ([]DomainWithMeta, error) {
 	q := `SELECT ` + domainColsPrefixed + `, a.name AS application_name, a.project_id AS project_id, n.name AS node_name, n.public_ip AS node_public_ip,
@@ -97,7 +100,8 @@ func (s *Store) UpdateDomain(ctx context.Context, d *Domain) (*Domain, error) {
 	}
 	return collectOne[Domain](s.Pool.Query(ctx, `
 		UPDATE domains SET domain = lower($2), application_id = $3, node_id = $4, upstream_url = $5, upstream_port = $6, ssl_mode = $7,
-		       certificate_id = $8, redirect_to = $9, redirect_code = $10, proxy_config = $11, updated_at = now()
+		       certificate_id = $8, redirect_to = $9, redirect_code = $10, proxy_config = $11,
+		       cert_verified = false, cert_checked_at = NULL, cert_issuer = NULL, updated_at = now()
 		WHERE id = $1 RETURNING `+domainCols,
 		d.ID, d.Domain, d.ApplicationID, d.NodeID, d.UpstreamURL, d.UpstreamPort, d.SSLMode, d.CertificateID, d.RedirectTo, d.RedirectCode, d.ProxyConfig))
 }
@@ -112,6 +116,15 @@ func (s *Store) SetDomainDNS(ctx context.Context, id, dnsStatus string, records 
 
 func (s *Store) SetDomainStatus(ctx context.Context, id, status string, lastError *string) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE domains SET status = $2, last_error = $3, updated_at = now() WHERE id = $1`, id, status, lastError)
+	return err
+}
+
+// SetDomainCertCheck stores the outcome of the live TLS certificate check
+// (handshake against the domain on port 443) for a domain.
+func (s *Store) SetDomainCertCheck(ctx context.Context, id string, verified bool, issuer string) error {
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE domains SET cert_verified = $2, cert_checked_at = now(), cert_issuer = NULLIF($3, ''), updated_at = now()
+		WHERE id = $1`, id, verified, issuer)
 	return err
 }
 
@@ -148,11 +161,14 @@ type SSLCertificate struct {
 	Status       string     `db:"status" json:"status"`
 	LastError    *string    `db:"last_error" json:"last_error"`
 	IssuedAt     *time.Time `db:"issued_at" json:"issued_at"`
+	Verified     bool       `db:"verified" json:"verified"`
+	CheckedAt    *time.Time `db:"checked_at" json:"checked_at"`
+	Issuer       *string    `db:"issuer" json:"issuer"`
 	CreatedAt    time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt    time.Time  `db:"updated_at" json:"updated_at"`
 }
 
-const sslCertCols = `id, domain, provider, challenge, cert_pem, key_encrypted, chain_pem, not_before, not_after, auto_renew, status, last_error, issued_at, created_at, updated_at`
+const sslCertCols = `id, domain, provider, challenge, cert_pem, key_encrypted, chain_pem, not_before, not_after, auto_renew, status, last_error, issued_at, verified, checked_at, issuer, created_at, updated_at`
 
 func (s *Store) ListSSLCertificates(ctx context.Context, search string) ([]SSLCertificate, error) {
 	if search != "" {
@@ -200,6 +216,30 @@ func (s *Store) UpdateCertificateStatus(ctx context.Context, id, status string, 
 	_, err := s.Pool.Exec(ctx, `
 		UPDATE ssl_certificates SET status = $2, last_error = $3, not_after = COALESCE($4, not_after), updated_at = now() WHERE id = $1`,
 		id, status, lastError, notAfter)
+	return err
+}
+
+// RecordCertificateLiveCheck persists the result of a live TLS handshake check
+// for a certificate record. On success the served certificate's validity window
+// becomes the source of truth (status recomputed as issued/expiring/expired); on
+// failure the error message is stored and an existing validity window is kept.
+func (s *Store) RecordCertificateLiveCheck(ctx context.Context, id string, verified bool, issuer string, notBefore, notAfter *time.Time, message string) error {
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE ssl_certificates SET
+			verified = $2,
+			checked_at = now(),
+			issuer = NULLIF($3, ''),
+			not_before = COALESCE($4, not_before),
+			not_after = COALESCE($5, not_after),
+			status = CASE
+				WHEN COALESCE($5, not_after) IS NULL THEN 'pending'
+				WHEN COALESCE($5, not_after) < now() THEN 'expired'
+				WHEN COALESCE($5, not_after) < now() + interval '14 days' THEN 'expiring'
+				ELSE 'issued' END,
+			issued_at = CASE WHEN $2 THEN COALESCE(issued_at, now()) ELSE issued_at END,
+			last_error = NULLIF($6, ''),
+			updated_at = now()
+		WHERE id = $1`, id, verified, issuer, notBefore, notAfter, message)
 	return err
 }
 

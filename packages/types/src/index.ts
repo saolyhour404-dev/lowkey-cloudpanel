@@ -225,6 +225,10 @@ export interface Application {
   current_deployment_id: string | null;
   deployed_commit: string | null;
   last_deployed_at: string | null;
+  /** Random public host port published by the first replica for default IP:port access. */
+  public_port: number | null;
+  /** Default direct access URL (http://<node public ip>:<random port>) assigned on deploy. */
+  default_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -309,6 +313,10 @@ export interface DomainWithMeta {
   dns_checked_at: string | null;
   status: string;
   last_error: string | null;
+  /** Whether the certificate actually served on https://<domain> passed live verification. */
+  cert_verified: boolean;
+  cert_checked_at: string | null;
+  cert_issuer: string | null;
   created_at: string;
   updated_at: string;
   application_name?: string | null;
@@ -332,6 +340,10 @@ export interface SSLCertificate {
   issued_at: string | null;
   last_error: string | null;
   has_private_key: boolean;
+  /** Live TLS verification result against the domain. */
+  verified: boolean;
+  checked_at: string | null;
+  issuer: string | null;
   created_at: string;
   updated_at: string;
   domain_count?: number;

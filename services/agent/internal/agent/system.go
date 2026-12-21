@@ -54,6 +54,33 @@ func (a *Agent) ufw(args ...string) (string, error) {
 	return string(out), nil
 }
 
+// allowInboundPortBestEffort opens a single TCP port in UFW when UFW is
+// installed and active. Used for the random public port of the first replica so
+// the default direct app URL works out of the box on hosts whose firewall was
+// enabled by the node installer. Failures are logged and never abort a deploy.
+func (a *Agent) allowInboundPortBestEffort(port int) {
+	if port < 1 || port > 65535 {
+		return
+	}
+	bin := findUFW()
+	if bin == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	statusCmd := exec.CommandContext(ctx, bin, "status")
+	statusCmd.Env = append(os.Environ(), "LC_ALL=C")
+	statusOut, err := statusCmd.Output()
+	if err != nil || !strings.Contains(string(statusOut), "Status: active") {
+		return
+	}
+	if out, uerr := a.ufw("allow", fmt.Sprintf("%d/tcp", port), "comment", "lowkey-app"); uerr != nil {
+		if a.log != nil {
+			a.log.Warn("could not open application port in ufw", "port", port, "error", uerr, "output", strings.TrimSpace(out))
+		}
+	}
+}
+
 func (a *Agent) rpcFirewallStatus(ctx context.Context) (any, error) {
 	_ = ctx
 	if findUFW() == "" {

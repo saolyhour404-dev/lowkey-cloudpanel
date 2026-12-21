@@ -28,6 +28,7 @@ func (o *Orchestrator) RegisterJobs() {
 	m.HandleFunc(queue.TaskBackupRecover, o.jobRecover)
 	m.HandleFunc(queue.TaskDeploymentRun, o.jobDeploymentRun)
 	m.HandleFunc(queue.TaskDeploymentSweep, o.jobDeploymentSweep)
+	m.HandleFunc(queue.TaskDomainsVerify, o.jobDomainsVerify)
 	m.HandleFunc(queue.TaskMetricsPrune, o.jobMetricsPrune)
 	m.HandleFunc(queue.TaskLogPrune, o.jobLogPrune)
 	m.HandleFunc(queue.TaskWebhookDeliver, o.jobWebhookDeliver)
@@ -158,6 +159,12 @@ func (o *Orchestrator) jobDeploymentRun(ctx context.Context, task *asynq.Task) (
 func (o *Orchestrator) jobDeploymentSweep(ctx context.Context, _ *asynq.Task) (err error) {
 	defer o.recoverPanic(queue.TaskDeploymentSweep, &err)
 	return o.sweepDeployments(ctx, 2*time.Hour)
+}
+
+func (o *Orchestrator) jobDomainsVerify(ctx context.Context, _ *asynq.Task) (err error) {
+	defer o.recoverPanic(queue.TaskDomainsVerify, &err)
+	o.VerifyDomainsScheduled(ctx)
+	return nil
 }
 
 func (o *Orchestrator) sweepDeployments(ctx context.Context, olderThan time.Duration) error {

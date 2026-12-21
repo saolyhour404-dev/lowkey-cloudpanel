@@ -55,6 +55,8 @@ type Application struct {
 	CurrentDeploymentID *string         `db:"current_deployment_id" json:"current_deployment_id"`
 	DeployedCommit      *string         `db:"deployed_commit" json:"deployed_commit"`
 	LastDeployedAt      *time.Time      `db:"last_deployed_at" json:"last_deployed_at"`
+	PublicPort          *int            `db:"public_port" json:"public_port"`
+	DefaultURL          *string         `db:"default_url" json:"default_url"`
 	CreatedAt           time.Time       `db:"created_at" json:"created_at"`
 	UpdatedAt           time.Time       `db:"updated_at" json:"updated_at"`
 	DeletedAt           *time.Time      `db:"deleted_at" json:"deleted_at,omitempty"`
@@ -75,14 +77,14 @@ const appCols = `id, project_id, environment_id, name, slug, description, node_i
 	build_command, start_command, install_command, publish_directory, runtime, runtime_version, port, health_check_path,
 	health_check_port, replicas, cpu_limit, memory_limit_mb, pids_limit, run_as_user, restart_policy, auto_deploy, compose_file,
 	compose_content, build_args, extensions, registry_id, status, status_message, current_image, current_deployment_id,
-	deployed_commit, last_deployed_at, created_at, updated_at, deleted_at`
+	deployed_commit, last_deployed_at, public_port, default_url, created_at, updated_at, deleted_at`
 
 const appColsPrefixed = `a.id, a.project_id, a.environment_id, a.name, a.slug, a.description, a.node_id, a.node_selector, a.location_preference,
 	a.build_method, a.source_type, a.repo_url, a.repo_branch, a.github_repo, a.docker_image, a.docker_tag, a.dockerfile_path, a.base_directory,
 	a.build_command, a.start_command, a.install_command, a.publish_directory, a.runtime, a.runtime_version, a.port, a.health_check_path,
 	a.health_check_port, a.replicas, a.cpu_limit, a.memory_limit_mb, a.pids_limit, a.run_as_user, a.restart_policy, a.auto_deploy, a.compose_file,
 	a.compose_content, a.build_args, a.extensions, a.registry_id, a.status, a.status_message, a.current_image, a.current_deployment_id,
-	a.deployed_commit, a.last_deployed_at, a.created_at, a.updated_at, a.deleted_at`
+	a.deployed_commit, a.last_deployed_at, a.public_port, a.default_url, a.created_at, a.updated_at, a.deleted_at`
 
 type AppFilter struct {
 	ProjectID string
@@ -209,6 +211,13 @@ func (s *Store) SetApplicationDeployment(ctx context.Context, id, status, image,
 		UPDATE applications SET status = $2, status_message = NULL, current_image = $3, current_deployment_id = $4,
 		       deployed_commit = NULLIF($5,''), last_deployed_at = now(), updated_at = now() WHERE id = $1`,
 		id, status, image, deploymentID, commit)
+	return err
+}
+
+// SetApplicationPublicAccess records the default direct access port and URL
+// (http://<node public ip>:<random port>) assigned to an application on deploy.
+func (s *Store) SetApplicationPublicAccess(ctx context.Context, id string, publicPort *int, defaultURL *string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE applications SET public_port = $2, default_url = $3, updated_at = now() WHERE id = $1`, id, publicPort, defaultURL)
 	return err
 }
 

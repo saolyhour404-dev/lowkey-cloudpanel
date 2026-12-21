@@ -195,6 +195,20 @@ def main():
     check("replica recorded with loopback port", len(detail["replicas"]) == 1 and detail["replicas"][0]["host_port"] > 0,
           str(detail.get("replicas")))
     check("application status running with image ref", detail["application"]["status"] == "running" and detail["application"]["current_image"])
+    pub_port = detail["application"].get("public_port")
+    default_url = detail["application"].get("default_url")
+    check("default access URL assigned from node public IP + random port",
+          isinstance(pub_port, int) and pub_port > 0 and default_url == f"http://203.0.113.10:{pub_port}",
+          f"port={pub_port} url={default_url}")
+    check("deployment log records the default access URL",
+          "Default access URL: http://203.0.113.10:%d" % pub_port in (res.get("logs") or ""), (res.get("logs") or "")[-500:])
+    try:
+        with urllib.request.urlopen(f"http://{HOST}:{pub_port}/", timeout=15) as dr:
+            direct_status, direct_body = dr.status, dr.read().decode(errors="replace")
+    except Exception as e:  # noqa
+        direct_status, direct_body = 0, str(e)
+    check("default domain serves the application directly on the random port",
+          direct_status == 200 and "Welcome to nginx" in direct_body, f"status={direct_status} body={direct_body[:200]}")
 
     logs = call("GET", f"/applications/{aid}/logs?tail=50")
     check("container logs available", any("GET /" in c.get("lines", "") or "nginx" in c.get("lines", "").lower() for c in logs["containers"]),
@@ -219,6 +233,17 @@ def main():
     # DNS verification endpoint (expected mismatch for a reserved test domain without records).
     v = call("POST", f"/domains/{dom['domain']['id']}/verify-dns")
     check("DNS verification runs and reports a status", v["verification"]["status"] in ("pending", "mismatch", "verified"))
+    check("verify-dns also returns live certificate verification", "certificate_verification" in v
+          and v["certificate_verification"]["status"] in ("skipped", "error", "verified", "pending"))
+    dom_after = call("GET", f"/domains/{dom['domain']['id']}")["domain"]
+    check("domain stores DNS check time and certificate check state",
+          dom_after.get("dns_checked_at") is not None and dom_after.get("cert_verified") is False
+          and dom_after.get("cert_checked_at") is not None, str(dom_after)[:400])
+    cv = call("POST", f"/domains/{dom['domain']['id']}/verify-certificate")
+    check("certificate verification endpoint responds (HTTP-only domain skipped)",
+          cv["certificate_verification"]["status"] == "skipped")
+    certs = call("GET", "/ssl/certificates")["certificates"]
+    check("certificate records expose live verification fields", all("verified" in c and "checked_at" in c for c in certs))
 
     section("Rollback")
     dep2 = call("POST", f"/applications/{aid}/deploy")["deployment"]

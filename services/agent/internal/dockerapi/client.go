@@ -224,6 +224,18 @@ func (j *ContainerJSON) HostPort(containerPort int) int {
 	return 0
 }
 
+// PublicHostPort returns the host port bound to a container port on a public
+// interface (0.0.0.0 or ::), used for the default IP:port access URL.
+func (j *ContainerJSON) PublicHostPort(containerPort int) int {
+	bindings := j.NetworkSettings.Ports[fmt.Sprintf("%d/tcp", containerPort)]
+	for _, b := range bindings {
+		if p, err := strconv.Atoi(b.HostPort); err == nil && p > 0 && (b.HostIP == "0.0.0.0" || b.HostIP == "::" || b.HostIP == "") {
+			return p
+		}
+	}
+	return 0
+}
+
 func (c *Client) InspectContainer(ctx context.Context, ref string) (*ContainerJSON, error) {
 	var out ContainerJSON
 	if err := c.doJSON(ctx, http.MethodGet, "/containers/"+url.PathEscape(ref)+"/json", nil, nil, &out); err != nil {

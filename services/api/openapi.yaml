@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: L0wkey Cloudpanel API
-  version: 0.1.0
+  version: 0.1.4
   description: |
     Private, self-hosted cloud infrastructure & deployment management control plane.
 
@@ -1603,17 +1603,25 @@ paths:
   /domains/{id}/verify-dns:
     post:
       tags: [Domains, SSL & Proxy]
-      summary: Resolve DNS records and compare them with the node's public IP
+      summary: Resolve DNS records against the node's public IP and live-verify the served TLS certificate
       parameters: [{ $ref: '#/components/parameters/Id' }]
       responses:
-        '200': { description: DNS verification result }
+        '200':
+          description: DNS verification result (verification) and live certificate verification result (certificate_verification)
+  /domains/{id}/verify-certificate:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Perform a verified TLS handshake to the domain on port 443 (chain, hostname, expiry, imported cert match)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Certificate verification result }
   /domains/{id}/apply:
     post:
       tags: [Domains, SSL & Proxy]
-      summary: Re-apply the proxy configuration for this domain on its node
+      summary: Re-apply the proxy configuration for this domain on its node and verify DNS + certificate
       parameters: [{ $ref: '#/components/parameters/Id' }]
       responses:
-        '200': { description: Applied }
+        '200': { description: Applied with DNS and certificate verification results }
   /ssl/certificates:
     get:
       tags: [Domains, SSL & Proxy]
@@ -1666,6 +1674,14 @@ paths:
       parameters: [{ $ref: '#/components/parameters/Id' }]
       responses:
         '200': { description: Refreshed }
+  /ssl/certificates/{id}/verify:
+    post:
+      tags: [Domains, SSL & Proxy]
+      summary: Live-verify the served certificate on every domain using this certificate
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Verification results per domain }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /proxy/configs:
     get:
       tags: [Domains, SSL & Proxy]
@@ -2630,6 +2646,8 @@ components:
         node_id: { type: string }
         node_name: { type: string }
         domain: { type: string }
+        public_port: { type: integer, nullable: true, description: Random public host port published for default IP:port access }
+        default_url: { type: string, nullable: true, description: Default access URL (http://<node public ip>:<random port>) assigned when deployment completes }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     Deployment:
@@ -2821,6 +2839,11 @@ components:
         status: { type: string }
         dns_status: { type: string }
         dns_message: { type: string }
+        dns_records: { type: array, items: { type: object, additionalProperties: true } }
+        dns_checked_at: { type: string, format: date-time, nullable: true }
+        cert_verified: { type: boolean, description: Whether the certificate served live on https://<domain> passed verification }
+        cert_checked_at: { type: string, format: date-time, nullable: true }
+        cert_issuer: { type: string, nullable: true }
         last_error: { type: string }
         created_at: { type: string, format: date-time }
     Certificate:
@@ -2834,6 +2857,9 @@ components:
         not_after: { type: string, format: date-time }
         auto_renew: { type: boolean }
         domain_count: { type: integer }
+        verified: { type: boolean, description: Result of the last live TLS verification }
+        checked_at: { type: string, format: date-time, nullable: true }
+        issuer: { type: string, nullable: true }
         last_error: { type: string }
     S3Config:
       type: object

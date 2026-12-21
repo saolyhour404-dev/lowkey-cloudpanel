@@ -24,6 +24,7 @@ const (
 	TaskRestoreRun      = "restore:run"
 	TaskDeploymentRun   = "deployment:run"
 	TaskDeploymentSweep = "deployments:sweep"
+	TaskDomainsVerify   = "domains:verify"
 	TaskDatabaseCreate  = "database:create"
 	TaskMetricsPrune    = "metrics:prune"
 	TaskWebhookDeliver  = "webhook:deliver"
@@ -89,6 +90,7 @@ func (m *Manager) RegisterPeriodic() error {
 		{"@every 60s", TaskBackupSchedules, []asynq.Option{asynq.Queue("default"), asynq.MaxRetry(1)}},
 		{"@every 5m", TaskBackupRecover, []asynq.Option{asynq.Queue("low")}},
 		{"@every 2m", TaskDeploymentSweep, []asynq.Option{asynq.Queue("default")}},
+		{"@every 2m", TaskDomainsVerify, []asynq.Option{asynq.Queue("default"), asynq.MaxRetry(0), asynq.Timeout(3 * time.Minute)}},
 		{"@every 1h", TaskMetricsPrune, []asynq.Option{asynq.Queue("low")}},
 		{"@every 6h", TaskLogPrune, []asynq.Option{asynq.Queue("low")}},
 	}

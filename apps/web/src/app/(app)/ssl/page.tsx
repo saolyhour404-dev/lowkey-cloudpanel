@@ -119,9 +119,20 @@ export default function SSLPage() {
   });
 
   const renewMut = useMutation({
-    mutationFn: (c: SSLCertificate) => apiPost<{ note?: string }>(`/ssl/certificates/${c.id}/renew`),
+    mutationFn: (c: SSLCertificate) => apiPost<{ note?: string; verified?: boolean }>(`/ssl/certificates/${c.id}/renew`),
     onSuccess: (res) => {
-      toast.success("Certificate configuration re-applied", { description: res.note });
+      if (res.verified) toast.success("Certificate verified live", { description: res.note });
+      else toast.success("Certificate configuration re-applied", { description: res.note });
+      void qc.invalidateQueries({ queryKey: ["ssl"] });
+      void qc.invalidateQueries({ queryKey: ["domains"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const verifyMut = useMutation({
+    mutationFn: (c: SSLCertificate) => apiPost<{ verified: boolean; message?: string }>(`/ssl/certificates/${c.id}/verify`),
+    onSuccess: (res) => {
+      if (res.verified) toast.success("Certificate verified live", { description: res.message });
+      else toast.warning("Certificate not verified yet", { description: res.message });
       void qc.invalidateQueries({ queryKey: ["ssl"] });
       void qc.invalidateQueries({ queryKey: ["domains"] });
     },
@@ -245,6 +256,20 @@ export default function SSLPage() {
                       </td>
                       <td className="px-3 py-3">
                         <StatusBadge status={c.status} />
+                        <div className="mt-1 text-[11px]">
+                          {c.verified ? (
+                            <span className="inline-flex items-center gap-1 text-success">
+                              <CheckCircle2 className="size-3" /> Live verified
+                            </span>
+                          ) : c.checked_at ? (
+                            <span className="inline-flex items-center gap-1 text-warning">
+                              <ShieldAlert className="size-3" /> Not verified live
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">live check pending</span>
+                          )}
+                        </div>
+                        {c.checked_at ? <div className="mt-0.5 text-[11px] text-muted-foreground">checked {formatDate(c.checked_at)}</div> : null}
                       </td>
                       <td className="hidden px-3 py-3 md:table-cell">
                         {c.not_after ? (
@@ -263,6 +288,9 @@ export default function SSLPage() {
                         <div className="flex justify-end gap-1">
                           <Button variant="ghost" size="sm" onClick={() => setViewing(c)}>
                             Details
+                          </Button>
+                          <Button variant="ghost" size="icon-sm" title="Verify served certificate (live TLS)" onClick={() => verifyMut.mutate(c)} loading={verifyMut.isPending && verifyMut.variables?.id === c.id} disabled={!can("operate")}>
+                            <ShieldCheck />
                           </Button>
                           {c.provider === "letsencrypt" ? (
                             <Button variant="ghost" size="icon-sm" title="Re-apply & refresh status" onClick={() => renewMut.mutate(c)} loading={renewMut.isPending && renewMut.variables?.id === c.id} disabled={!can("operate")}>
@@ -330,6 +358,25 @@ export default function SSLPage() {
                 <div className="rounded-lg border border-border p-3">
                   <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Expires</div>
                   <div className="mt-1.5">{viewing.not_after ? formatDate(viewing.not_after) : "—"}</div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-[13px]">
+                <div className="rounded-lg border border-border p-3">
+                  <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Live TLS check</div>
+                  <div className="mt-1.5">
+                    {viewing.verified ? (
+                      <Badge variant="success">
+                        <CheckCircle2 className="size-3" /> Verified
+                      </Badge>
+                    ) : (
+                      <Badge variant={viewing.checked_at ? "destructive" : "muted"}>{viewing.checked_at ? "Not verified" : "Pending"}</Badge>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[11.5px] text-muted-foreground">{viewing.checked_at ? `checked ${formatDate(viewing.checked_at)}` : "not checked yet"}</div>
+                </div>
+                <div className="rounded-lg border border-border p-3">
+                  <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Issuer</div>
+                  <div className="mt-1.5 break-all text-[12.5px]">{viewing.issuer ?? "—"}</div>
                 </div>
               </div>
               <div>

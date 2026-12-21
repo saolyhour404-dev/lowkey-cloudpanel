@@ -154,6 +154,12 @@ Rollback: `POST /applications/{id}/rollback` (latest previous good deployment) o
 `POST /deployments/{id}/rollback` (specific one). Scale: `POST /applications/{id}/scale`
 `{ "replicas": 3 }`. Lifecycle: `POST /applications/{id}/actions/{start|stop|restart}`.
 
+When a deployment completes, the first replica is also published on the node's public interface
+with a random host port. The application JSON then contains `public_port` and `default_url`
+(`http://<node public ip>:<random port>`) — a ready-to-open default domain that needs no DNS
+setup; the port is opened in UFW on the node when its firewall is active and kept when the
+firewall is re-applied. The deployment log line `Default access URL: …` records it too.
+
 ### Environment variables
 
 ```bash
@@ -190,7 +196,20 @@ Delete without data loss: `DELETE /databases/{id}`. Permanent deletion requires
 - Payload fields: `domain`, `application_id` or `upstream_url`/`upstream_port`, `redirect_to`,
   `redirect_code`, `ssl_mode`, `certificate_id`, `proxy_config` (`headers`, `body_limit_mb`,
   `timeout_sec`, `basic_auth`). Rate limiting is rejected (not supported by the bundled Caddy build).
-- `POST /domains/{id}/verify-dns` compares A/AAAA/CNAME records with the assigned node's public IP.
+- `POST /domains/{id}/verify-dns` performs a real DNS lookup (A/AAAA/CNAME/TXT) and compares the
+  resolved addresses with the assigned node's public IP, then performs a live verified TLS handshake
+  to `<domain>:443` (SNI, chain trusted by the system roots, hostname match, expiry; imported
+  certificates must be byte-identical to the one attached to the domain). It returns
+  `verification` (DNS) and `certificate_verification` (TLS), and persists `dns_status`,
+  `cert_verified`, `cert_checked_at`, `cert_issuer` on the domain plus `verified`, `checked_at`,
+  `issuer`, `not_before`/`not_after`, `last_error` on the linked certificate.
+  `POST /domains/{id}/verify-certificate` runs only the TLS check. Creating, updating and applying a
+  domain also re-runs DNS verification; `POST /domains/{id}/apply` returns both results.
+- The background verifier (`domains:verify`, every 2 minutes) refreshes DNS for unverified/stale
+  domains and live-verifies every HTTPS domain's served certificate, updating issuer/expiry/status.
+- `POST /ssl/certificates/{id}/renew` re-applies node configuration and live-verifies the served
+  certificate on each attached domain; `POST /ssl/certificates/{id}/verify` runs the live check
+  on demand for every domain using that certificate.
 - `GET /proxy/configs` and `GET /proxy/nodes/{nodeId}/config` expose the rendered configuration and
   live Caddy status; `POST /proxy/nodes/{nodeId}/apply` re-renders and reloads atomically.
 

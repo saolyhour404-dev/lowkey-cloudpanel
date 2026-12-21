@@ -1,7 +1,7 @@
 {
   "name": "lowkey-cloudpanel",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.1.4",
   "packageManager": "pnpm@11.20.0",
   "scripts": {
     "dev": "pnpm --filter @lowkey/web dev",

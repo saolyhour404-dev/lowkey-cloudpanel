@@ -39,22 +39,22 @@ exercised in a clean environment here · `[ ]` not implemented
 - [x] Build methods: Dockerfile, Compose, BuildKit (`docker buildx`), prebuilt image, generated buildpack Dockerfile (node, bun, python, php, go, rust, java, ruby, dotnet, static), custom build/install/start commands; Railpack/Nixpacks selectable only if available on the node
 - [x] Deployment pipeline with live streaming logs (WebSocket) and persisted build/deploy logs
 - [x] Environment variables (encrypted, masked, audited reveal) for applications and workers
-- [x] Volumes, ports, health checks, resource limits, restart policy, run-as user
+- [x] Volumes, ports, health checks, resource limits, restart policy, run-as user; default access URL (`http://<node public ip>:<random port>`) assigned on every successful deploy by publishing the first replica on a random public port (opened in UFW, shown in the dashboard and deployment log)
 - [x] GitHub App integration (config, installation callback, installation tokens, repositories, branches, HMAC-verified push webhook, auto-deploy)
 - [x] Registry credentials for private image pulls
 - [x] Deployment history, cancellation, rollback (latest good or specific deployment)
 - [x] Verified: E2E checks for image deploy, logs, metrics, redeploy/rollback, lifecycle actions, ZIP + BuildKit Dockerfile build, static buildpack build
 
 ## Phase 4 — Networking
-- [x] Domains: assign to an application/upstream or redirect, validation, DNS record lookup (A/AAAA/CNAME) and comparison with the node IP
+- [x] Domains: assign to an application/upstream or redirect, validation, real DNS record lookup (A/AAAA/CNAME/TXT) compared with the node IP, and live TLS certificate verification (verified handshake on `<domain>:443` checking chain, hostname, expiry, issuer and imported-certificate match; re-checked every 2 minutes and shown in the dashboard)
 - [x] Caddy reverse proxy per node (`lowkey-caddy`), semantic routes rendered by the control plane and translated to Caddy JSON by the agent (atomic `/load`, rejected configs keep the previous routes)
-- [x] SSL: automatic Let's Encrypt/ACME via Caddy (HTTP-01 / TLS-ALPN), imported custom certificates, wildcard via imported certificate, expiry scanning, alerts
+- [x] SSL: automatic Let's Encrypt/ACME via Caddy (HTTP-01 / TLS-ALPN), imported custom certificates, wildcard via imported certificate, expiry scanning, live served-certificate verification with issuer/expiry status, alerts
 - [x] Proxy options: redirects, load balancing across replicas, WebSockets, custom headers, request body limits, timeouts, basic auth; validated on API and re-validated on the agent
 - [~] DNS-01 wildcard issuance requires a Caddy build with the DNS provider module; imported wildcard certificates work today. Rate limiting is rejected (not in the bundled Caddy build).
 - [x] Internal networking (`lowkey-net`), loopback-only upstream publishing, external database access opt-in
 - [x] Firewall rule management via validated `ufw` arguments (rules blocking SSH rejected on API and agent)
 - [x] Networking overview page
-- [x] Verified: E2E checks for domain creation, proxy apply, Caddy routing via Host header, DNS verification status, networking overview
+- [x] Verified: E2E checks for domain creation, proxy apply, Caddy routing via Host header, DNS + certificate verification fields, default IP:port access URL after deploy, networking overview
 
 ## Phase 5 — Platform Services
 - [x] Managed databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis (create, encrypted credentials, limits, storage, start/stop/restart, delete with optional explicit data deletion, logs, metrics, internal-only by default, optional external port, backups, verify, restore)
