@@ -58,7 +58,7 @@ func TestDetect(t *testing.T) {
 		{
 			name:    "vite frontend",
 			ctx:     Context{Files: []string{"package.json", "vite.config.ts", "index.html"}},
-			runtime: "node", method: "buildpack", framework: "Vite",
+			runtime: "static", method: "buildpack", framework: "Vite",
 		},
 		{
 			name:    "python requirements",
@@ -98,7 +98,7 @@ func TestDetect(t *testing.T) {
 		{
 			name:    "static site",
 			ctx:     Context{Files: []string{"index.html", "styles.css"}},
-			runtime: "static", method: "buildpack",
+			runtime: "static", method: "buildpack", framework: "Static site",
 		},
 		{
 			name:    "nothing recognisable",
@@ -150,6 +150,189 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+func TestBuildpackRuntimeDetails(t *testing.T) {
+	cases := []struct {
+		name        string
+		files       map[string]string
+		runtime     string
+		framework   string
+		publishDir  string
+		wantContain []string
+	}{
+		{
+			name: "vite static frontend builds and serves dist with nginx",
+			files: map[string]string{
+				"package.json":   `{"name":"vite-app","scripts":{"build":"vite build","dev":"vite"},"devDependencies":{"vite":"^6.0.0"}}`,
+				"vite.config.ts": "export default {}",
+				"index.html":     `<div id="root"></div>`,
+			},
+			runtime: "static", framework: "Vite", publishDir: "dist",
+			wantContain: []string{
+				"FROM node:22-bookworm-slim AS build", "RUN npm install --no-audit --no-fund", "RUN npm run build",
+				"FROM nginxinc/nginx-unprivileged:1-alpine AS runtime", "COPY --from=build --chown=1000:1000 /out /usr/share/nginx/html",
+				"ENV PORT=3000",
+			},
+		},
+		{
+			name: "create react app uses build output",
+			files: map[string]string{
+				"package.json":      `{"name":"cra","scripts":{"build":"react-scripts build","start":"react-scripts start"},"dependencies":{"react-scripts":"5.0.1"}}`,
+				"public/index.html": "<html></html>",
+			},
+			runtime: "static", framework: "Create React App", publishDir: "build",
+			wantContain: []string{"FROM nginxinc/nginx-unprivileged:1-alpine AS runtime", "RUN npm run build"},
+		},
+		{
+			name: "laravel builds assets, composer vendor and writable storage",
+			files: map[string]string{
+				"artisan":          "#!/usr/bin/env php",
+				"composer.json":    `{"require":{"laravel/framework":"^11.0"}}`,
+				"public/index.php": "<?php",
+				"package.json":     `{"scripts":{"build":"vite build"},"devDependencies":{"vite":"^6.0.0"}}`,
+				"vite.config.js":   "export default {}",
+			},
+			runtime: "php", framework: "Laravel", publishDir: "",
+			wantContain: []string{
+				"FROM node:22-bookworm-slim AS assets", "RUN npm run build", "COPY --from=assets --chown=1000:1000 /app/public /app/public",
+				"FROM composer:2 AS vendor", "composer install --no-dev", "--no-scripts", "FROM php:8.4-cli AS runtime",
+				"php artisan package:discover", "chown -R 1000:1000 storage bootstrap/cache", "php artisan serve --host=0.0.0.0 --port=3000",
+			},
+		},
+		{
+			name: "plain php app without composer.json skips composer stage",
+			files: map[string]string{
+				"index.php": "<?php echo 'ok';",
+			},
+			runtime: "php", framework: "",
+			wantContain: []string{"FROM php:8.4-cli AS runtime", "COPY --chown=1000:1000 . /app", "php -S 0.0.0.0:3000", "EXPOSE 3000"},
+		},
+		{
+			name: "laravel without frontend assets skips assets stage",
+			files: map[string]string{
+				"artisan":       "#!/usr/bin/env php",
+				"composer.json": `{}`,
+			},
+			runtime: "php", framework: "Laravel",
+			wantContain: []string{"FROM composer:2 AS vendor", "FROM php:8.4-cli AS runtime", "php artisan serve"},
+		},
+		{
+			name: "python flask app starts with flask cli and ensures flask installed",
+			files: map[string]string{
+				"requirements.txt": "flask\n",
+				"app.py":           "from flask import Flask\napp = Flask(__name__)\n",
+			},
+			runtime: "python", framework: "Flask",
+			wantContain: []string{"FROM python:3.12-slim AS build", "pip install --no-cache-dir -r requirements.txt", "import flask", "flask --app app run --host=0.0.0.0 --port=3000"},
+		},
+		{
+			name: "python fastapi in src uses app-dir and auto-installs framework",
+			files: map[string]string{
+				"pyproject.toml": "[project]\nname='api'\n",
+				"src/main.py":    "from fastapi import FastAPI\napp = FastAPI()\n",
+			},
+			runtime: "python", framework: "FastAPI",
+			wantContain: []string{"pip install --no-cache-dir .", "import fastapi, uvicorn", "uvicorn main:app --host 0.0.0.0 --port 3000 --app-dir src"},
+		},
+		{
+			name: "python django runs manage.py with auto-installed django",
+			files: map[string]string{
+				"manage.py":        "#!/usr/bin/env python",
+				"requirements.txt": "django\n",
+			},
+			runtime: "python", framework: "Django",
+			wantContain: []string{"import django", "python manage.py runserver 0.0.0.0:3000 --noreload"},
+		},
+		{
+			name: "node pnpm runtime has corepack available for start",
+			files: map[string]string{
+				"package.json":   `{"name":"web","scripts":{"start":"node server.js"},"packageManager":"pnpm@10.0.0"}`,
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'",
+				"server.js":      "console.log('hi')",
+			},
+			runtime: "node", framework: "",
+			wantContain: []string{"corepack enable && corepack prepare pnpm@latest --activate", "FROM node:22-bookworm-slim AS runtime", "pnpm run start"},
+		},
+		{
+			name: "bun uses bun for build and start",
+			files: map[string]string{
+				"package.json": `{"name":"bun-app","scripts":{"build":"bun build ./index.ts --outdir ./dist","start":"bun run index.ts"}}`,
+				"bun.lockb":    "binary",
+				"index.ts":     "console.log('hi')",
+			},
+			runtime: "bun", framework: "",
+			wantContain: []string{"FROM oven/bun:1-slim AS build", "RUN bun install", "RUN bun run build", "bun run start"},
+		},
+		{
+			name: "go cmd layout selects main package",
+			files: map[string]string{
+				"go.mod":             "module example.com/app\n\ngo 1.23\n",
+				"cmd/server/main.go": "package main\nfunc main() {}\n",
+			},
+			runtime: "go", framework: "",
+			wantContain: []string{"go build -ldflags=\"-s -w\" -o /out/app ./cmd/server", "COPY --from=build /out/app /app/app"},
+		},
+		{
+			name: "dotnet publishes first csproj found in nested folders",
+			files: map[string]string{
+				"src/App/App.csproj": "<Project></Project>",
+				"src/App/Program.cs": "Console.WriteLine();",
+			},
+			runtime: "dotnet", framework: "ASP.NET Core",
+			wantContain: []string{"dotnet publish", "-name '*.csproj'", "FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, tc.files)
+			files := make([]string, 0, len(tc.files))
+			for name := range tc.files {
+				files = append(files, name)
+			}
+			ctx := &Context{Dir: dir, Files: files, Port: 3000}
+			det := Detect(ctx)
+			if det.Runtime != tc.runtime {
+				t.Fatalf("runtime = %q, want %q (%s)", det.Runtime, tc.runtime, det.Reason)
+			}
+			if det.Framework != tc.framework {
+				t.Fatalf("framework = %q, want %q", det.Framework, tc.framework)
+			}
+			if tc.publishDir != "" && det.PublishDirectory != tc.publishDir {
+				t.Fatalf("publish dir = %q, want %q", det.PublishDirectory, tc.publishDir)
+			}
+			df, err := GenerateDockerfile(ctx)
+			if err != nil {
+				t.Fatalf("GenerateDockerfile: %v", err)
+			}
+			for _, want := range tc.wantContain {
+				if !strings.Contains(df, want) {
+					t.Errorf("generated Dockerfile missing %q:\n%s", want, df)
+				}
+			}
+		})
+	}
+}
+
+func TestGenerateDockerfileRejectsCommandInjection(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"go.mod":  "module example.com/app\n\ngo 1.23\n",
+		"main.go": "package main\nfunc main() {}\n",
+	})
+	files := []string{"go.mod", "main.go"}
+	for _, bad := range []string{"npm start\nRUN curl evil", "npm start\r\nRUN evil", strings.Repeat("a", 2100)} {
+		ctx := &Context{Dir: dir, Files: files, Port: 3000, StartCommand: bad}
+		if _, err := GenerateDockerfile(ctx); err == nil {
+			t.Errorf("GenerateDockerfile accepted unsafe command %q", bad[:min(len(bad), 40)])
+		}
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func TestGenerateDockerfileForRuntimes(t *testing.T) {
 	cases := []struct {
 		runtime     string
@@ -196,7 +379,7 @@ func TestGenerateDockerfileForRuntimes(t *testing.T) {
 				"index.html": "<h1>Hello</h1>\n",
 				"app.css":    "body{}\n",
 			},
-			wantContain: []string{"FROM nginxinc/nginx-unprivileged:1-alpine AS runtime", "COPY --chown=1000:1000 . /usr/share/nginx/html", "/etc/nginx/templates", "ENV PORT=3000"},
+			wantContain: []string{"FROM nginxinc/nginx-unprivileged:1-alpine AS runtime", "COPY --chown=1000:1000 . /usr/share/nginx/html", "/etc/nginx/conf.d/default.conf", "listen 3000;", "ENV PORT=3000"},
 		},
 		{
 			runtime: "php",

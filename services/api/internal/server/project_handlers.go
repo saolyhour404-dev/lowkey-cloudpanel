@@ -102,6 +102,7 @@ func (s *Server) handleCreateProject(c *gin.Context) {
 		return
 	}
 	s.audit(c, "project.created", "project", p.ID, map[string]any{"name": p.Name, "slug": p.Slug})
+	s.publish(c, "projects", "projects.updated", map[string]any{"project_id": p.ID})
 	c.JSON(http.StatusCreated, gin.H{"project": p})
 }
 
@@ -162,6 +163,7 @@ func (s *Server) handleUpdateProject(c *gin.Context) {
 		return
 	}
 	s.audit(c, "project.updated", "project", p.ID, map[string]any{"name": p.Name})
+	s.publish(c, "projects", "projects.updated", map[string]any{"project_id": p.ID})
 	c.JSON(http.StatusOK, gin.H{"project": p})
 }
 
@@ -193,6 +195,7 @@ func (s *Server) handleDeleteProject(c *gin.Context) {
 		return
 	}
 	s.audit(c, "project.deleted", "project", project.ID, map[string]any{"name": project.Name})
+	s.publish(c, "projects", "projects.updated", map[string]any{"project_id": project.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -232,5 +235,6 @@ func (s *Server) handleCreateEnvironment(c *gin.Context) {
 		return
 	}
 	s.audit(c, "environment.created", "project", project.ID, map[string]any{"name": env.Name})
+	s.publish(c, "projects", "projects.updated", map[string]any{"project_id": project.ID})
 	c.JSON(http.StatusCreated, gin.H{"environment": env})
 }

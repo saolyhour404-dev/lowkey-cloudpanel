@@ -192,7 +192,7 @@ Build methods:
 | `compose` | `docker compose -p lk-<slug> up -d --build`; domains target published loopback ports |
 | `railpack` / `nixpacks` | Uses the binary installed on the node when present; clear error otherwise |
 | `image` | Pull prebuilt image (with registry credentials when required) |
-| `buildpack` (generated) | Multi-stage Dockerfile templates for Node, Python, PHP, Go, Rust, Java, Ruby, .NET, static sites, with runtime version, build/start commands, and runtime extensions |
+| `buildpack` (generated) | Multi-stage Dockerfile templates for Node.js/Bun (Next.js, Nuxt, NestJS, Express), Python (FastAPI, Flask, Django), PHP (Laravel with Vite asset build and writable storage, Symfony), Go, Rust, Java, Ruby, .NET and static frontends (Vite, Create React App, Vue CLI, Angular, Astro, Gatsby, SvelteKit, plain HTML) served by nginx, with runtime version, build/start commands, and runtime extensions |
 
 Rollback: creates a new deployment that reuses the image of a previous successful
 deployment (no rebuild) and re-points the app.

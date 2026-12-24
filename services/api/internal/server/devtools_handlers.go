@@ -317,6 +317,7 @@ func (s *Server) handleCreateRegistry(c *gin.Context) {
 		return
 	}
 	s.audit(c, "registry.created", "registry", reg.ID, map[string]any{"name": reg.Name, "url": reg.URL})
+	s.publish(c, "registries", "registry.updated", map[string]any{"registry_id": reg.ID})
 	c.JSON(http.StatusCreated, gin.H{"registry": gin.H{"id": reg.ID, "name": reg.Name, "url": reg.URL, "username": reg.Username, "has_password": true, "created_at": reg.CreatedAt}})
 }
 
@@ -367,6 +368,7 @@ func (s *Server) handleUpdateRegistry(c *gin.Context) {
 		return
 	}
 	s.audit(c, "registry.updated", "registry", reg.ID, map[string]any{"name": updated.Name})
+	s.publish(c, "registries", "registry.updated", map[string]any{"registry_id": reg.ID})
 	c.JSON(http.StatusOK, gin.H{"registry": gin.H{"id": updated.ID, "name": updated.Name, "url": updated.URL, "username": updated.Username, "has_password": updated.PasswordEncrypted != ""}})
 }
 
@@ -385,6 +387,7 @@ func (s *Server) handleDeleteRegistry(c *gin.Context) {
 		return
 	}
 	s.audit(c, "registry.deleted", "registry", reg.ID, map[string]any{"name": reg.Name})
+	s.publish(c, "registries", "registry.deleted", map[string]any{"registry_id": reg.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -480,6 +483,7 @@ func (s *Server) handleInstallExtension(c *gin.Context) {
 	_ = json.Unmarshal(raw, &res)
 	_ = s.st.UpsertNodeExtension(ctx, node.ID, ext.Key, "installed", strPtr(res.Version), nil)
 	s.audit(c, "extension.installed", "node", node.ID, map[string]any{"extension": ext.Key})
+	s.publish(c, "extensions", "extensions.updated", map[string]any{"node_id": node.ID, "extension": ext.Key})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "extension": ext.Key, "node_id": node.ID, "status": res, "note": ext.Note})
 }
 

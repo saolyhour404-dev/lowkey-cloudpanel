@@ -121,6 +121,19 @@ func (s *Server) audit(c *gin.Context, action, resourceType, resourceID string, 
 	}
 }
 
+// publish emits a realtime event to subscribed dashboards. It never blocks the
+// caller's request and is a no-op when the realtime hub is unavailable.
+func (s *Server) publish(c *gin.Context, topic, event string, data any) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = context.WithoutCancel(c.Request.Context())
+	}
+	s.hub.Publish(ctx, topic, event, data)
+}
+
 // allow implements a Redis fixed-window rate limit. It returns (allowed, error).
 func (s *Server) allow(c *gin.Context, bucket, key string, limit int, window time.Duration) (bool, error) {
 	rk := "lk:rl:" + bucket + ":" + key

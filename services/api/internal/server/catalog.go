@@ -11,16 +11,16 @@ type RuntimeInfo struct {
 
 // RuntimeCatalog lists runtimes supported by the generated buildpacks.
 var RuntimeCatalog = []RuntimeInfo{
-	{Key: "node", Label: "Node.js / JavaScript / TypeScript", DefaultVersion: "22", Versions: []string{"22", "20", "18"}, DetectionFiles: []string{"package.json", "next.config.js", "next.config.mjs", "nuxt.config.ts", "vite.config.ts"}},
+	{Key: "node", Label: "Node.js / JavaScript / TypeScript (Next.js, Nuxt, NestJS, Express…)", DefaultVersion: "22", Versions: []string{"22", "20", "18"}, DetectionFiles: []string{"package.json", "next.config.js", "nuxt.config.ts"}},
 	{Key: "bun", Label: "Bun", DefaultVersion: "1", Versions: []string{"1"}, DetectionFiles: []string{"bun.lockb", "bun.lock"}},
-	{Key: "python", Label: "Python", DefaultVersion: "3.12", Versions: []string{"3.12", "3.11", "3.10"}, DetectionFiles: []string{"requirements.txt", "pyproject.toml", "Pipfile", "manage.py"}},
-	{Key: "php", Label: "PHP", DefaultVersion: "8.3", Versions: []string{"8.3", "8.2"}, DetectionFiles: []string{"composer.json", "artisan", "index.php"}},
+	{Key: "python", Label: "Python (FastAPI, Flask, Django…)", DefaultVersion: "3.12", Versions: []string{"3.12", "3.11", "3.10"}, DetectionFiles: []string{"requirements.txt", "pyproject.toml", "Pipfile", "manage.py"}},
+	{Key: "php", Label: "PHP (Laravel, Symfony…)", DefaultVersion: "8.4", Versions: []string{"8.4", "8.5", "8.3", "8.2"}, DetectionFiles: []string{"composer.json", "artisan", "index.php"}},
 	{Key: "go", Label: "Go", DefaultVersion: "1.23", Versions: []string{"1.23", "1.22"}, DetectionFiles: []string{"go.mod"}},
 	{Key: "rust", Label: "Rust", DefaultVersion: "1", Versions: []string{"1"}, DetectionFiles: []string{"Cargo.toml"}},
 	{Key: "java", Label: "Java (Maven / Gradle)", DefaultVersion: "21", Versions: []string{"21", "17"}, DetectionFiles: []string{"pom.xml", "build.gradle", "build.gradle.kts"}},
 	{Key: "ruby", Label: "Ruby", DefaultVersion: "3.3", Versions: []string{"3.3", "3.2"}, DetectionFiles: []string{"Gemfile", "config/application.rb"}},
 	{Key: "dotnet", Label: "ASP.NET Core (.NET)", DefaultVersion: "8.0", Versions: []string{"8.0", "9.0"}, DetectionFiles: []string{"*.csproj", "*.sln"}},
-	{Key: "static", Label: "Static site", DefaultVersion: "", Versions: []string{}, DetectionFiles: []string{"index.html", "dist/index.html", "build/index.html", "public/index.html"}},
+	{Key: "static", Label: "Static site / frontend (Vite, React, Vue, Angular, Astro, HTML)", DefaultVersion: "", Versions: []string{}, DetectionFiles: []string{"index.html", "vite.config.ts", "react-scripts", "astro.config.mjs", "angular.json"}},
 }
 
 // IsValidRuntime reports whether a runtime key exists in the catalog.

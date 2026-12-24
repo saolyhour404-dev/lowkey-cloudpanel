@@ -274,6 +274,7 @@ func (s *Server) handleUpdateDatabase(c *gin.Context) {
 		return
 	}
 	s.audit(c, "database.updated", "database", db.ID, map[string]any{"name": db.Name})
+	s.publish(c, "databases", "database.updated", map[string]any{"database_id": db.ID})
 	c.JSON(http.StatusOK, gin.H{"database": updated})
 }
 
@@ -318,6 +319,7 @@ func (s *Server) handleDatabaseAction(c *gin.Context) {
 		return
 	}
 	s.audit(c, "database."+action, "database", db.ID, map[string]any{"name": db.Name})
+	s.publish(c, "databases", "database.updated", map[string]any{"database_id": db.ID, "action": action})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

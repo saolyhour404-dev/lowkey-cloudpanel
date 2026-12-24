@@ -356,6 +356,7 @@ func (s *Server) handleCreateDomain(c *gin.Context) {
 		return
 	}
 	s.audit(c, "domain.created", "domain", created.ID, map[string]any{"domain": created.Domain, "application_id": created.ApplicationID, "ssl_mode": created.SSLMode})
+	s.publish(c, "domains", "domain.created", map[string]any{"domain_id": created.ID, "domain": created.Domain, "application_id": derefStr(created.ApplicationID)})
 	var proxyWarning *string
 	if warn := s.syncDomainProxy(c, created, principal(c)); warn != nil {
 		proxyWarning = warn
@@ -443,6 +444,7 @@ func (s *Server) handleUpdateDomain(c *gin.Context) {
 		return
 	}
 	s.audit(c, "domain.updated", "domain", updated.ID, map[string]any{"domain": updated.Domain, "ssl_mode": updated.SSLMode})
+	s.publish(c, "domains", "domain.updated", map[string]any{"domain_id": updated.ID, "domain": updated.Domain, "application_id": derefStr(updated.ApplicationID)})
 	resp := gin.H{"domain": updated}
 	msgs := []string{}
 	if oldNode != nil && (updated.NodeID == nil || *oldNode != *updated.NodeID) {
@@ -497,6 +499,7 @@ func (s *Server) handleDeleteDomain(c *gin.Context) {
 		}
 	}
 	s.audit(c, "domain.deleted", "domain", dom.ID, map[string]any{"domain": dom.Domain})
+	s.publish(c, "domains", "domain.deleted", map[string]any{"domain_id": dom.ID, "domain": dom.Domain, "application_id": derefStr(dom.ApplicationID)})
 	if dom.NodeID != nil && s.gw.IsConnected(*dom.NodeID) {
 		_ = s.o.SyncNodeProxy(ctx, *dom.NodeID, &principal(c).Admin.ID)
 	}
@@ -516,6 +519,7 @@ func (s *Server) handleVerifyDomainDNS(c *gin.Context) {
 		return
 	}
 	dnsRes, certRes := s.o.VerifyAndApplyDomain(ctx, dom)
+	s.publish(c, "domains", "domain.updated", map[string]any{"domain_id": dom.ID, "domain": dom.Domain, "application_id": derefStr(dom.ApplicationID)})
 	c.JSON(http.StatusOK, gin.H{"verification": dnsRes, "certificate_verification": certRes})
 }
 
@@ -537,6 +541,7 @@ func (s *Server) handleVerifyDomainCertificate(c *gin.Context) {
 		s.internal(c, err)
 		return
 	}
+	s.publish(c, "ssl", "ssl.updated", map[string]any{"domain_id": dom.ID, "domain": dom.Domain})
 	c.JSON(http.StatusOK, gin.H{"certificate_verification": res})
 }
 
@@ -562,6 +567,7 @@ func (s *Server) handleApplyDomain(c *gin.Context) {
 	}
 	s.audit(c, "domain.proxy_applied", "domain", dom.ID, map[string]any{"domain": dom.Domain, "node_id": *dom.NodeID})
 	dnsRes, certRes := s.o.VerifyAndApplyDomain(ctx, dom)
+	s.publish(c, "domains", "domain.updated", map[string]any{"domain_id": dom.ID, "domain": dom.Domain, "application_id": derefStr(dom.ApplicationID)})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "verification": dnsRes, "certificate_verification": certRes})
 }
 
@@ -674,6 +680,7 @@ func (s *Server) handleImportCertificate(c *gin.Context) {
 		return
 	}
 	s.audit(c, "ssl.certificate_imported", "ssl_certificate", cert.ID, map[string]any{"domain": dom, "not_after": leaf.NotAfter})
+	s.publish(c, "ssl", "ssl.updated", map[string]any{"certificate_id": cert.ID, "domain": dom})
 	c.JSON(http.StatusCreated, gin.H{"certificate": certPublicJSON(cert)})
 }
 
@@ -725,6 +732,7 @@ func (s *Server) handleDeleteCertificate(c *gin.Context) {
 		return
 	}
 	s.audit(c, "ssl.certificate_deleted", "ssl_certificate", cert.ID, map[string]any{"domain": cert.Domain})
+	s.publish(c, "ssl", "ssl.updated", map[string]any{"certificate_id": cert.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -804,6 +812,7 @@ func (s *Server) handleRenewCertificate(c *gin.Context) {
 		}
 	}
 	s.audit(c, "ssl.certificate_reapplied", "ssl_certificate", cert.ID, map[string]any{"domain": cert.Domain})
+	s.publish(c, "ssl", "ssl.updated", map[string]any{"certificate_id": cert.ID, "domain": cert.Domain})
 	if len(errs) > 0 {
 		s.agentErr(c, errors.New(strings.Join(errs, "; ")))
 		return
@@ -869,6 +878,7 @@ func (s *Server) handleVerifyCertificate(c *gin.Context) {
 		msg = strings.Join(failures, " | ")
 	}
 	s.audit(c, "ssl.certificate_verified", "ssl_certificate", cert.ID, map[string]any{"domain": cert.Domain, "verified": verified})
+	s.publish(c, "ssl", "ssl.updated", map[string]any{"certificate_id": cert.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "verified": verified, "message": msg, "results": results})
 }
 

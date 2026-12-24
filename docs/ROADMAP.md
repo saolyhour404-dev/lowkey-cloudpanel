@@ -35,11 +35,11 @@ exercised in a clean environment here · `[ ]` not implemented
 - [x] Projects & environments
 - [x] Applications CRUD, settings, scaling, start/stop/restart, rollback
 - [x] Sources: Git URL, GitHub App, prebuilt image, Docker Compose, ZIP upload, CLI upload
-- [x] Runtime & build-method detection (package.json, next/nuxt/vite configs, requirements.txt, pyproject.toml, composer.json, artisan, go.mod, Cargo.toml, pom.xml, build.gradle, Gemfile, .csproj, index.html, Dockerfile, compose files)
-- [x] Build methods: Dockerfile, Compose, BuildKit (`docker buildx`), prebuilt image, generated buildpack Dockerfile (node, bun, python, php, go, rust, java, ruby, dotnet, static), custom build/install/start commands; Railpack/Nixpacks selectable only if available on the node
-- [x] Deployment pipeline with live streaming logs (WebSocket) and persisted build/deploy logs
+- [x] Runtime & build-method detection (package.json + Vite/React/Vue/Angular/Astro/Gatsby/SvelteKit configs, requirements.txt, pyproject.toml, Pipfile, manage.py, composer.json, artisan, index.php, go.mod, Cargo.toml, pom.xml, build.gradle, Gemfile, .csproj, index.html, Dockerfile, compose files); single-folder ZIP archives are auto-unwrapped
+- [x] Build methods: Dockerfile, Compose, BuildKit (`docker buildx`, with `docker build` fallback), prebuilt image, generated buildpack Dockerfile (node, bun, python, php, go, rust, java, ruby, dotnet, static) with framework-aware commands (Laravel assets/composer/runtime extensions, FastAPI/Flask/Django, pnpm/yarn/bun runtime corepack, static builds served by nginx), custom build/install/start commands; Railpack/Nixpacks selectable only if available on the node
+- [x] Deployment pipeline with live streaming logs (WebSocket) and persisted build/deploy logs; realtime dashboard/query invalidation for deployments, applications, nodes/metrics, domains/SSL, databases, workers, cron, backups, firewall, extensions, activity, logs and notifications
 - [x] Environment variables (encrypted, masked, audited reveal) for applications and workers
-- [x] Volumes, ports, health checks, resource limits, restart policy, run-as user; default access URL (`http://<node public ip>:<random port>`) assigned on every successful deploy by publishing the first replica on a random public port (opened in UFW, shown in the dashboard and deployment log)
+- [x] Volumes, ports, health checks, resource limits, restart policy, run-as user; default access URL (`http://<node public ip>:<random port>`) assigned on every successful deploy by publishing the first replica on a random public port (opened in UFW, shown in the dashboard and deployment log); loopback and public host ports are reserved explicitly to avoid Docker ephemeral-port collisions
 - [x] GitHub App integration (config, installation callback, installation tokens, repositories, branches, HMAC-verified push webhook, auto-deploy)
 - [x] Registry credentials for private image pulls
 - [x] Deployment history, cancellation, rollback (latest good or specific deployment)

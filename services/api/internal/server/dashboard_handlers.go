@@ -474,6 +474,7 @@ func (s *Server) handlePutSettings(c *gin.Context) {
 		return
 	}
 	s.audit(c, "settings.updated", "system_settings", "platform", map[string]any{"platform_name": in.PlatformName})
+	s.publish(c, "settings", "settings.updated", map[string]any{"platform_name": in.PlatformName})
 	c.JSON(http.StatusOK, gin.H{"settings": in})
 }
 

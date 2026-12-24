@@ -168,6 +168,7 @@ func (s *Server) handleCreateNode(c *gin.Context) {
 		return
 	}
 	s.audit(c, "node.created", "node", node.ID, map[string]any{"name": node.Name, "public_ip": node.PublicIP})
+	s.publish(c, "nodes", "node.created", map[string]any{"node_id": node.ID})
 	c.JSON(http.StatusCreated, gin.H{"node": node})
 }
 
@@ -237,6 +238,7 @@ func (s *Server) handleUpdateNode(c *gin.Context) {
 		return
 	}
 	s.audit(c, "node.updated", "node", node.ID, map[string]any{"name": node.Name})
+	s.publish(c, "nodes", "node.updated", map[string]any{"node_id": node.ID})
 	c.JSON(http.StatusOK, gin.H{"node": node})
 }
 
@@ -269,6 +271,7 @@ func (s *Server) handleDeleteNode(c *gin.Context) {
 		return
 	}
 	s.audit(c, "node.removed", "node", node.ID, map[string]any{"name": node.Name, "workloads_destroyed": false})
+	s.publish(c, "nodes", "node.deleted", map[string]any{"node_id": node.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "note": "Containers and data on the host were left untouched."})
 }
 
@@ -446,6 +449,7 @@ func (s *Server) handleNodeAction(c *gin.Context) {
 		return
 	}
 	s.audit(c, "node."+strings.ReplaceAll(action, "-", "_"), "node", node.ID, map[string]any{"name": node.Name})
+	s.publish(c, "nodes", "node.updated", map[string]any{"node_id": node.ID, "action": action})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -607,6 +611,8 @@ func (s *Server) handleContainerAction(c *gin.Context) {
 	}
 	_, _ = s.refreshNodeContainers(c.Request.Context(), nodeID)
 	s.audit(c, "container."+action, "container", container, map[string]any{"node_id": nodeID})
+	s.publish(c, "containers", "container.updated", map[string]any{"node_id": nodeID, "container": container, "action": action})
+	s.publish(c, "nodes", "node.updated", map[string]any{"node_id": nodeID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

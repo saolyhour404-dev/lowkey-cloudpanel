@@ -33,6 +33,7 @@ const PAGE_SIZE = 15;
 
 function DeploymentLogs({ dep, detail, onChanged }: { dep: Deployment; detail: DeploymentDetail | undefined; onChanged: () => void }) {
   const [text, setText] = React.useState(detail?.logs ?? "");
+  const [progress, setProgress] = React.useState<{ phase: string; message: string; percent: number } | null>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = React.useState(true);
   const active = ["queued", "building", "deploying"].includes(dep.status);
@@ -46,10 +47,25 @@ function DeploymentLogs({ dep, detail, onChanged }: { dep: Deployment; detail: D
     });
   }, [detail?.logs]);
 
+  React.useEffect(() => {
+    setProgress(null);
+  }, [dep.id]);
+
+  React.useEffect(() => {
+    if (!active) setProgress(null);
+  }, [active]);
+
   useTopic(`deployment:${dep.id}`, (event, data) => {
-    const d = data as { line?: string; status?: string } | undefined;
+    const d = data as { line?: string; status?: string; phase?: string; message?: string; percent?: number } | undefined;
     if (event === "log" && d?.line) {
       setText((prev) => (prev + d.line!).slice(-500_000));
+    }
+    if (event === "progress" && d) {
+      setProgress((prev) => ({
+        phase: d.phase ?? "",
+        message: d.message ?? "",
+        percent: d.percent && d.percent > 0 ? d.percent : (prev?.percent ?? 0),
+      }));
     }
     if (event === "status" || event === "queued") onChanged();
   });
@@ -74,7 +90,15 @@ function DeploymentLogs({ dep, detail, onChanged }: { dep: Deployment; detail: D
       <div className="flex items-center gap-2 border-b border-white/8 bg-white/[0.03] px-3 py-2">
         <span className="inline-flex items-center gap-1.5 rounded-md bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-zinc-300">
           <span className={cn("size-1.5 rounded-full", active ? "bg-warning animate-pulse" : dep.status === "running" ? "bg-success" : dep.status === "failed" ? "bg-destructive" : "bg-zinc-500")} />
-          {active ? "Streaming build output" : "Build & deployment log"}
+          {active ? (
+            <>
+              Streaming build output
+              {progress?.phase ? <span className="text-zinc-500">· {progress.phase}</span> : null}
+              {progress && progress.percent > 0 ? <span className="font-mono text-zinc-400">{progress.percent}%</span> : null}
+            </>
+          ) : (
+            "Build & deployment log"
+          )}
         </span>
         <div className="ml-auto flex gap-1">
           <Button variant="ghost" size="icon-sm" className="text-zinc-400 hover:bg-white/10 hover:text-zinc-100" onClick={() => setText(detail?.logs ?? "")} aria-label="Reload log snapshot" title="Reload log snapshot">
@@ -85,6 +109,11 @@ function DeploymentLogs({ dep, detail, onChanged }: { dep: Deployment; detail: D
           </Button>
         </div>
       </div>
+      {active && progress && progress.percent > 0 ? (
+        <div className="h-0.5 w-full bg-white/[0.04]">
+          <div className="h-full bg-warning transition-all duration-500" style={{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }} />
+        </div>
+      ) : null}
       <div
         ref={scrollRef}
         onScroll={(e) => {

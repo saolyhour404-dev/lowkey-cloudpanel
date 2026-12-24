@@ -439,6 +439,7 @@ func (s *Server) handleCreateApplication(c *gin.Context) {
 		return
 	}
 	s.audit(c, "application.created", "application", created.ID, map[string]any{"name": created.Name, "project_id": project.ID, "node_id": req.NodeID})
+	s.publish(c, "applications", "application.created", map[string]any{"application_id": created.ID})
 	c.JSON(http.StatusCreated, gin.H{"application": created})
 }
 
@@ -535,6 +536,7 @@ func (s *Server) handleUpdateApplication(c *gin.Context) {
 		return
 	}
 	s.audit(c, "application.updated", "application", updated.ID, map[string]any{"name": updated.Name})
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": updated.ID})
 	c.JSON(http.StatusOK, gin.H{"application": updated})
 }
 
@@ -843,6 +845,7 @@ func (s *Server) handleUpsertAppEnv(c *gin.Context) {
 		return
 	}
 	s.audit(c, "env.set", "application", app.ID, map[string]any{"key": v.Key, "secret": v.IsSecret, "scope": v.Scope})
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": app.ID})
 	c.JSON(http.StatusCreated, gin.H{"env": s.envVarJSON(*v)})
 }
 
@@ -906,6 +909,7 @@ func (s *Server) handleUpdateEnvVar(c *gin.Context) {
 	if resOwner == nil {
 		resOwner = v.WorkerID
 	}
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": derefStr(v.ApplicationID)})
 	s.audit(c, "env.updated", "environment_variable", v.ID, map[string]any{"key": v.Key, "secret": isSecret, "scope": scope})
 	c.JSON(http.StatusOK, gin.H{"env": s.envVarJSON(*updated)})
 }
@@ -923,6 +927,7 @@ func (s *Server) handleDeleteEnvVar(c *gin.Context) {
 		s.storeErr(c, err, "environment variable")
 		return
 	}
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": derefStr(v.ApplicationID)})
 	s.audit(c, "env.deleted", "environment_variable", v.ID, map[string]any{"key": v.Key})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -999,6 +1004,7 @@ func (s *Server) handleCreateAppVolume(c *gin.Context) {
 		return
 	}
 	s.audit(c, "volume.created", "volume", vol.ID, map[string]any{"application_id": app.ID, "mount_path": vol.MountPath})
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": app.ID})
 	c.JSON(http.StatusCreated, gin.H{"volume": vol})
 }
 
@@ -1035,6 +1041,7 @@ func (s *Server) handleDeleteAppVolume(c *gin.Context) {
 		return
 	}
 	s.audit(c, "volume.deleted", "volume", vol.ID, map[string]any{"application_id": app.ID, "data_deleted": deleteData, "actor": p.Admin.ID})
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": app.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -1095,6 +1102,7 @@ func (s *Server) handleUploadSource(c *gin.Context) {
 		}
 		resp["deployment"] = dep
 	}
+	s.publish(c, "applications", "application.updated", map[string]any{"application_id": app.ID})
 	s.audit(c, "application.source_uploaded", "application", app.ID, map[string]any{"sha256": meta.SHA256, "size": meta.Size, "filename": meta.Filename})
 	c.JSON(http.StatusCreated, resp)
 }

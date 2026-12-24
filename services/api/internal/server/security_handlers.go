@@ -123,6 +123,7 @@ func (s *Server) handleCreateFirewallRule(c *gin.Context) {
 		return
 	}
 	s.audit(c, "firewall.rule_created", "firewall_rule", rule.ID, map[string]any{"node_id": node.ID, "action": rule.Action, "protocol": rule.Protocol, "port_start": rule.PortStart, "port_end": rule.PortEnd, "source": rule.Source})
+	s.publish(c, "firewall", "firewall.updated", map[string]any{"node_id": node.ID})
 	c.JSON(http.StatusCreated, gin.H{"rule": rule})
 }
 
@@ -141,6 +142,7 @@ func (s *Server) handleDeleteFirewallRule(c *gin.Context) {
 		return
 	}
 	s.audit(c, "firewall.rule_deleted", "firewall_rule", rule.ID, map[string]any{"node_id": rule.NodeID})
+	s.publish(c, "firewall", "firewall.updated", map[string]any{"node_id": rule.NodeID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -186,6 +188,7 @@ func (s *Server) handleApplyFirewall(c *gin.Context) {
 		return
 	}
 	s.audit(c, "firewall.applied", "node", node.ID, map[string]any{"rule_count": len(req.Rules)})
+	s.publish(c, "firewall", "firewall.updated", map[string]any{"node_id": node.ID})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "applied_rules": len(req.Rules)})
 }
 
@@ -264,6 +267,7 @@ func (s *Server) handleCreateSSHKey(c *gin.Context) {
 		return
 	}
 	s.audit(c, "sshkey.created", "ssh_key", key.ID, map[string]any{"name": key.Name, "fingerprint": fingerprint})
+	s.publish(c, "security", "security.updated", map[string]any{"resource": "ssh_key"})
 	c.JSON(http.StatusCreated, gin.H{"ssh_key": gin.H{"id": key.ID, "name": key.Name, "public_key": key.PublicKey, "fingerprint": key.Fingerprint, "has_private_key": privEnc != nil, "created_at": key.CreatedAt}})
 }
 
@@ -282,6 +286,7 @@ func (s *Server) handleDeleteSSHKey(c *gin.Context) {
 		return
 	}
 	s.audit(c, "sshkey.deleted", "ssh_key", key.ID, map[string]any{"name": key.Name, "fingerprint": key.Fingerprint})
+	s.publish(c, "security", "security.updated", map[string]any{"resource": "ssh_key"})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

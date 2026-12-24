@@ -213,6 +213,13 @@ func (a *Agent) runDeploy(ctx context.Context, spec *protocol.DeploySpec, progre
 			return nil, errors.New("invalid base directory")
 		}
 		contextDir = filepath.Join(srcDir, filepath.FromSlash(bd))
+	} else if spec.SourceType == "upload" || spec.SourceType == "cli" || spec.SourceType == "template" {
+		// Archives created from a project folder usually contain a single
+		// top-level directory (e.g. "my-app/package.json"). Descend into it so
+		// runtime detection and builds work without manually setting a base dir.
+		if inner := singleTopLevelDir(srcDir); inner != "" {
+			contextDir = inner
+		}
 	}
 	if st, err := os.Stat(contextDir); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("base directory %q does not exist in the source", spec.BaseDirectory)
@@ -349,6 +356,29 @@ func registryAuth(r *protocol.RegistryAuth) *dockerapi.RegistryAuth {
 
 func isSafeLocalImage(ref string) bool {
 	return strings.HasPrefix(ref, "lowkey/") && !strings.ContainsAny(ref, " \t\r\n;|&$`\\'\"<>()")
+}
+
+// singleTopLevelDir returns the only non-hidden directory inside root, or ""
+// when root already contains files or multiple entries.
+func singleTopLevelDir(root string) string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	var only os.DirEntry
+	count := 0
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || name == "__MACOSX" {
+			continue
+		}
+		count++
+		only = e
+	}
+	if count == 1 && only != nil && only.IsDir() {
+		return filepath.Join(root, only.Name())
+	}
+	return ""
 }
 
 // buildpackContext gathers build context files for runtime detection.
@@ -597,6 +627,10 @@ func extractZip(zipPath, dest string) error {
 // buildImage runs BuildKit via the docker CLI and streams build output.
 func (a *Agent) buildImage(ctx context.Context, contextDir, dockerfile, imageRef string, buildArgs map[string]string, progress progressFn) error {
 	args := []string{"buildx", "build", "--load", "--progress=plain", "-t", imageRef, "-f", dockerfile}
+	if !a.hasCapability("buildx") {
+		// Fall back to `docker build` (old Docker without the buildx plugin).
+		args = []string{"build", "--progress=plain", "-t", imageRef, "-f", dockerfile}
+	}
 	keys := make([]string, 0, len(buildArgs))
 	for k := range buildArgs {
 		keys = append(keys, k)
@@ -696,11 +730,27 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 	for i := 0; i < spec.Replicas; i++ {
 		name := fmt.Sprintf("%s-r%d", baseName, i)
 		portKey := fmt.Sprintf("%d/tcp", spec.Port)
-		// Every replica is reachable by Caddy on a loopback-only port. When the
-		// control plane requests public access, the first replica additionally
-		// publishes the same container port on 0.0.0.0 with a random host port so
-		// the application has a default direct URL (http://<node-ip>:<port>).
-		portBindings := []dockerapi.PortBinding{{HostIP: "127.0.0.1", HostPort: "0"}}
+		// Every replica is reachable by Caddy on an explicitly reserved
+		// loopback-only port. When the control plane requests public access,
+		// the first replica additionally publishes the same container port on
+		// 0.0.0.0 with a random host port so the application has a default
+		// direct URL (http://<node-ip>:<port>). Reserving both ports explicitly
+		// avoids Docker picking the same ephemeral port twice.
+		loopPort := 0
+		for attempt := 0; attempt < 8; attempt++ {
+			p, perr := allocateLoopbackPort()
+			if perr != nil {
+				return nil, fmt.Errorf("allocate loopback port: %w", perr)
+			}
+			if p != publicPort {
+				loopPort = p
+				break
+			}
+		}
+		if loopPort == 0 {
+			return nil, errors.New("could not allocate a unique loopback port")
+		}
+		portBindings := []dockerapi.PortBinding{{HostIP: "127.0.0.1", HostPort: strconv.Itoa(loopPort)}}
 		wantsPublic := spec.PublicAccess && i == 0
 		if wantsPublic {
 			portBindings = append(portBindings, dockerapi.PortBinding{HostIP: "0.0.0.0", HostPort: strconv.Itoa(publicPort)})
@@ -791,7 +841,17 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 // ephemeral port and closing it. The port is then passed explicitly to Docker
 // for the public binding of the first replica.
 func allocatePublicPort() (int, error) {
-	ln, err := net.Listen("tcp4", "0.0.0.0:0")
+	return allocatePortOn("0.0.0.0:0")
+}
+
+// allocateLoopbackPort reserves a free TCP port on 127.0.0.1 for the
+// loopback-only upstream used by the reverse proxy.
+func allocateLoopbackPort() (int, error) {
+	return allocatePortOn("127.0.0.1:0")
+}
+
+func allocatePortOn(addr string) (int, error) {
+	ln, err := net.Listen("tcp4", addr)
 	if err != nil {
 		return 0, err
 	}
@@ -800,7 +860,7 @@ func allocatePublicPort() (int, error) {
 		return 0, err
 	}
 	if port < 1 || port > 65535 {
-		return 0, errors.New("allocated public port out of range")
+		return 0, errors.New("allocated port out of range")
 	}
 	return port, nil
 }

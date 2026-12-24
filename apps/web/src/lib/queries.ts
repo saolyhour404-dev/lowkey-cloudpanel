@@ -69,11 +69,28 @@ export function useInvalidate() {
 /** Subscribes to realtime topics and keeps the TanStack Query cache fresh. Mount once in the app shell. */
 export function RealtimeBridge() {
   const qc = useQueryClient();
+  // Batch invalidations coming from bursts of realtime events (for example
+  // node metrics from several nodes at once) into one refetch per query prefix.
+  const pending = React.useRef<Map<string, QueryKey>>(new Map());
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const invalidate = React.useCallback(
     (...keys: QueryKey[]) => {
-      for (const k of keys) void qc.invalidateQueries({ queryKey: k });
+      for (const k of keys) pending.current.set(JSON.stringify(k), k);
+      if (timer.current) return;
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        const batch = Array.from(pending.current.values());
+        pending.current.clear();
+        for (const k of batch) void qc.invalidateQueries({ queryKey: k });
+      }, 150);
     },
     [qc],
+  );
+  React.useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
   );
 
   useTopic("deployments", (_event, data) => {
@@ -89,11 +106,18 @@ export function RealtimeBridge() {
   });
   useTopic("nodes", (_event, data) => {
     const d = data as { node_id?: string } | undefined;
-    invalidate(["nodes"], ["dashboard"], ["monitoring", "overview"], ["activity"]);
+    // Node metrics arrive every few seconds, so dashboards, node lists and
+    // monitoring charts stay live without polling.
+    invalidate(["nodes"], ["dashboard"], ["monitoring"], ["containers"], ["docker"], ["networking"], ["storage"], ["activity"], ["applications"], ["databases"], ["workers"]);
     if (d?.node_id) {
       invalidate(["nodes", d.node_id]);
-      invalidate(["nodes", d.node_id, "metrics"]);
+      invalidate(["nodes", d.node_id, "metrics"], ["containers", d.node_id], ["containers", d.node_id, "stats"]);
     }
+  });
+  useTopic("containers", (_event, data) => {
+    const d = data as { node_id?: string } | undefined;
+    invalidate(["containers"], ["docker"], ["nodes"], ["dashboard"]);
+    if (d?.node_id) invalidate(["containers", d.node_id], ["nodes", d.node_id]);
   });
   useTopic("notifications", (event, data) => {
     invalidate(["notifications"], ["dashboard"]);
@@ -105,17 +129,30 @@ export function RealtimeBridge() {
       else toast(n.title, { description: n.message });
     }
   });
-  useTopic("alerts", () => invalidate(["alerts"], ["monitoring", "overview"], ["dashboard"]));
-  useTopic("databases", () => invalidate(["databases"], ["dashboard"]));
-  useTopic("workers", () => invalidate(["workers"]));
-  useTopic("backups", () => invalidate(["backups"], ["notifications"]));
+  useTopic("alerts", () => invalidate(["alerts"], ["monitoring"], ["dashboard"]));
+  useTopic("databases", () => invalidate(["databases"], ["dashboard"], ["monitoring"]));
+  useTopic("workers", () => invalidate(["workers"], ["dashboard"], ["applications"]));
+  useTopic("backups", () => invalidate(["backups"], ["notifications"], ["storage"], ["databases"]));
   useTopic("cron", (_event, data) => {
-    invalidate(["cron-runs"], ["cron-jobs"]);
+    invalidate(["cron-runs"], ["cron-jobs"], ["dashboard"]);
     const d = data as { cron_job_id?: string } | undefined;
     if (d?.cron_job_id) invalidate(["cron-jobs", d.cron_job_id]);
   });
   useTopic("activity", () => invalidate(["activity"], ["dashboard"]));
-  useTopic("proxy", () => invalidate(["domains"], ["proxy"], ["networking"]));
+  useTopic("logs:system", () => invalidate(["logs"], ["activity"]));
+  useTopic("proxy", () => invalidate(["domains"], ["proxy"], ["networking"], ["virtual-hosts"], ["ssl"]));
+  useTopic("domains", (_event, data) => {
+    const d = data as { application_id?: string } | undefined;
+    invalidate(["domains"], ["ssl"], ["proxy"], ["networking"], ["virtual-hosts"], ["dashboard"], ["applications"]);
+    if (d?.application_id) invalidate(["applications", d.application_id]);
+  });
+  useTopic("ssl", () => invalidate(["ssl"], ["domains"], ["dashboard"], ["virtual-hosts"]));
+  useTopic("firewall", () => invalidate(["firewall"], ["nodes"]));
+  useTopic("extensions", () => invalidate(["extensions"], ["nodes"]));
+  useTopic("registries", () => invalidate(["registries"]));
+  useTopic("projects", () => invalidate(["projects"], ["dashboard"]));
+  useTopic("settings", () => invalidate(["settings"], ["system"], ["dashboard"], ["monitoring"]));
+  useTopic("security", () => invalidate(["security"], ["ssh-keys"]));
   return null;
 }
 

@@ -153,7 +153,14 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
                   {app.default_url} <ExternalLink className="size-3.5 shrink-0" />
                 </a>
                 <div className="mt-1 text-[12px] text-muted-foreground">
-                  Node public IP and random port{app.public_port ? ` :${app.public_port}` : ""} — reachable right after deploy. Add a domain below for HTTPS.
+                  Default domain URL with node IP{" "}
+                  <span className="font-mono text-foreground/80">{app.default_url.replace(/^https?:\/\//, "").replace(/:\d+$/, "")}</span>
+                  {app.public_port ? (
+                    <>
+                      {" "}and random port <span className="font-mono text-foreground/80">{app.public_port}</span>
+                    </>
+                  ) : null}{" "}
+                  — reachable right after deploy. Add a custom domain for HTTPS.
                 </div>
               </div>
             </div>

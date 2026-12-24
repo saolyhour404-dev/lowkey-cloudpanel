@@ -707,7 +707,14 @@ export function ApplicationForm({
                 control={control}
                 name="runtime"
                 render={({ field }) => (
-                  <Select value={field.value || "auto"} onValueChange={(v) => field.onChange(v === "auto" ? "" : v)}>
+                  <Select
+                    value={field.value || "auto"}
+                    onValueChange={(v) => {
+                      const next = v === "auto" ? "" : v;
+                      if (next !== (field.value || "")) setValue("runtime_version", "", { shouldDirty: true });
+                      field.onChange(next);
+                    }}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>

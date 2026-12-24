@@ -124,6 +124,7 @@ func (s *Server) handleCreateWorker(c *gin.Context) {
 		return
 	}
 	s.audit(c, "worker.created", "worker", w.ID, map[string]any{"application_id": app.ID, "name": w.Name, "type": w.WorkerType})
+	s.publish(c, "workers", "worker.updated", map[string]any{"worker_id": w.ID, "application_id": app.ID})
 	c.JSON(http.StatusCreated, gin.H{"worker": w})
 }
 
@@ -182,6 +183,7 @@ func (s *Server) handleUpdateWorker(c *gin.Context) {
 		return
 	}
 	s.audit(c, "worker.updated", "worker", w.ID, map[string]any{"name": w.Name})
+	s.publish(c, "workers", "worker.updated", map[string]any{"worker_id": w.ID, "application_id": w.ApplicationID})
 	c.JSON(http.StatusOK, gin.H{"worker": updated, "note": "Redeploy the worker to apply configuration changes."})
 }
 
@@ -200,6 +202,7 @@ func (s *Server) handleDeleteWorker(c *gin.Context) {
 		return
 	}
 	s.audit(c, "worker.deleted", "worker", w.ID, map[string]any{"name": w.Name})
+	s.publish(c, "workers", "worker.deleted", map[string]any{"worker_id": w.ID, "application_id": w.ApplicationID})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -232,6 +235,7 @@ func (s *Server) handleWorkerAction(c *gin.Context) {
 		return
 	}
 	s.audit(c, "worker."+action, "worker", w.ID, map[string]any{"name": w.Name})
+	s.publish(c, "workers", "worker.updated", map[string]any{"worker_id": w.ID, "action": action})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -275,6 +279,7 @@ func (s *Server) handleSetWorkerEnv(c *gin.Context) {
 		return
 	}
 	s.audit(c, "worker.env_set", "worker", w.ID, map[string]any{"key": v.Key, "secret": v.IsSecret})
+	s.publish(c, "workers", "worker.updated", map[string]any{"worker_id": w.ID})
 	c.JSON(http.StatusCreated, gin.H{"env": s.envVarJSON(*v)})
 }
 
@@ -411,6 +416,7 @@ func (s *Server) handleCreateCronJob(c *gin.Context) {
 		return
 	}
 	s.audit(c, "cron.created", "cron_job", job.ID, map[string]any{"application_id": job.ApplicationID, "name": job.Name, "schedule": job.Schedule})
+	s.publish(c, "cron", "cron.updated", map[string]any{"cron_job_id": job.ID, "application_id": job.ApplicationID})
 	c.JSON(http.StatusCreated, gin.H{"cron_job": job})
 }
 
@@ -480,6 +486,7 @@ func (s *Server) handleUpdateCronJob(c *gin.Context) {
 		return
 	}
 	s.audit(c, "cron.updated", "cron_job", job.ID, map[string]any{"name": job.Name, "enabled": job.Enabled})
+	s.publish(c, "cron", "cron.updated", map[string]any{"cron_job_id": job.ID, "application_id": job.ApplicationID})
 	c.JSON(http.StatusOK, gin.H{"cron_job": updated})
 }
 
@@ -497,6 +504,7 @@ func (s *Server) handleDeleteCronJob(c *gin.Context) {
 		return
 	}
 	s.audit(c, "cron.deleted", "cron_job", job.ID, map[string]any{"name": job.Name})
+	s.publish(c, "cron", "cron.updated", map[string]any{"cron_job_id": job.ID, "application_id": job.ApplicationID, "deleted": true})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -515,6 +523,7 @@ func (s *Server) handleRunCronJob(c *gin.Context) {
 		return
 	}
 	s.audit(c, "cron.run_triggered", "cron_job", job.ID, map[string]any{"run_id": run.ID})
+	s.publish(c, "cron", "cron.run.started", map[string]any{"cron_job_id": job.ID, "run_id": run.ID})
 	c.JSON(http.StatusAccepted, gin.H{"run": run})
 }
 
