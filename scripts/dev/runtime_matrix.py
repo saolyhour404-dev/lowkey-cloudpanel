@@ -101,9 +101,15 @@ class Panel:
         return me.get("admin", {})
 
 
-def make_zip(files, wrap=""):
+def make_zip(files, wrap="", markers=None):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        # markers are zero-byte folder entries without a trailing slash, the way
+        # some zip tools store directories (e.g. "_next/data" followed by files
+        # inside it).
+        for marker in markers or []:
+            arc = (wrap.rstrip("/") + "/" + marker) if wrap else marker
+            z.writestr(arc, b"")
         for name, content in sorted(files.items()):
             if isinstance(content, str):
                 content = content.encode()
@@ -242,6 +248,16 @@ def cases():
         "node-next-export",
         "const nextConfig = { output: 'export', images: { unoptimized: true } };\nexport default nextConfig;\n",
     ))
+    # Same Next.js static export, uploaded the way some zip tools (and exported
+    # `out/` folders) store it: zero-byte folder markers without a trailing slash
+    # ("_next/data") followed by files inside those folders.
+    export_marker_files = next_app_files(
+        "node-next-export-folder-markers",
+        "const nextConfig = { output: 'export', images: { unoptimized: true } };\nexport default nextConfig;\n",
+    )
+    export_marker_files["_next/data/build123/index.json"] = '{"page":"/"}'
+    export_marker_files["_next/static/chunks/main.js"] = "console.log('hi');\n"
+    add("node-next-export-folder-markers", export_marker_files, zip_markers=["_next", "_next/data", "_next/static"])
     add("node-sveltekit", {
         "package.json": json.dumps({
             "name": "node-sveltekit", "private": True, "version": "0.0.1", "type": "module",
@@ -653,7 +669,7 @@ def run_case(panel, project_id, case, args):
         if source_type == "git":
             dep = panel.call("POST", "/applications/%s/deploy" % app_id)["deployment"]
         else:
-            zip_bytes = make_zip(case["files"], wrap=case.get("wrap", ""))
+            zip_bytes = make_zip(case["files"], wrap=case.get("wrap", ""), markers=case.get("zip_markers"))
             up = upload_source(panel, app_id, zip_bytes, deploy=True)
             dep = up["deployment"]
         dep_id = dep["id"]

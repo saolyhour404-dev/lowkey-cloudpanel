@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -563,6 +564,34 @@ func (a *Agent) fetchArtifact(ctx context.Context, spec *protocol.DeploySpec, ws
 	return nil
 }
 
+// cleanZipEntry validates an archive entry name and returns its cleaned,
+// slash-separated path relative to the extraction destination ("" for the
+// archive root itself). It works on slash paths so the checks behave the same
+// on every platform.
+func cleanZipEntry(raw string) (string, error) {
+	name := strings.ReplaceAll(raw, "\\", "/")
+	if strings.HasPrefix(name, "/") || strings.Contains(name, ":") {
+		return "", fmt.Errorf("archive entry %q has an unsafe path", raw)
+	}
+	clean := path.Clean(name)
+	if clean == "." {
+		return "", nil
+	}
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("archive entry %q has an unsafe path", raw)
+	}
+	return clean, nil
+}
+
+// extractZip extracts an uploaded source archive into dest. Entries are
+// inspected first: every directory (explicit or implied as the parent of
+// another entry) is created before any file is written. Some zip writers - and
+// static exports such as Next.js `out/` folders in particular - store folder
+// markers as plain zero-byte entries without a trailing slash (for example
+// "_next/data" followed by "_next/data/<build-id>/index.json"). Those markers
+// are treated as directories instead of files, which previously failed with
+// "mkdir .../_next/data: not a directory". A non-empty file colliding with a
+// directory is rejected with a clear error.
 func extractZip(zipPath, dest string) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -573,18 +602,28 @@ func extractZip(zipPath, dest string) error {
 		return err
 	}
 	absDest, _ := filepath.Abs(dest)
-	var total uint64
 	const maxTotal = 3 << 30
+
+	type zipEntry struct {
+		f     *zip.File
+		rel   string
+		isDir bool
+	}
+	entries := make([]zipEntry, 0, len(zr.File))
+	dirs := map[string]bool{}
+	var total uint64
 	for _, f := range zr.File {
-		name := strings.ReplaceAll(f.Name, "\\", "/")
-		clean := filepath.Clean(filepath.FromSlash(name))
-		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || strings.Contains(name, ":") {
-			return fmt.Errorf("archive entry %q has an unsafe path", f.Name)
-		}
 		if f.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("archive entry %q is a symbolic link, which is not allowed", f.Name)
 		}
-		target := filepath.Join(absDest, clean)
+		rel, cerr := cleanZipEntry(f.Name)
+		if cerr != nil {
+			return cerr
+		}
+		if rel == "" {
+			continue
+		}
+		target := filepath.Join(absDest, filepath.FromSlash(rel))
 		if !strings.HasPrefix(target, absDest+string(os.PathSeparator)) {
 			return fmt.Errorf("archive entry %q escapes the destination", f.Name)
 		}
@@ -592,16 +631,48 @@ func extractZip(zipPath, dest string) error {
 		if total > maxTotal {
 			return errors.New("archive expands beyond the allowed size")
 		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
+		isDir := f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") || strings.HasSuffix(f.Name, "\\")
+		if isDir {
+			dirs[rel] = true
+		}
+		// Every ancestor of an entry has to be a directory.
+		for parent := path.Dir(rel); parent != "." && parent != "/"; parent = path.Dir(parent) {
+			dirs[parent] = true
+		}
+		entries = append(entries, zipEntry{f: f, rel: rel, isDir: isDir})
+	}
+
+	// Resolve folder markers written as plain entries and reject real conflicts.
+	for i := range entries {
+		e := &entries[i]
+		if e.isDir || !dirs[e.rel] {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if e.f.UncompressedSize64 > 0 {
+			return fmt.Errorf("archive entry %q is both a file and a directory", e.f.Name)
+		}
+		e.isDir = true
+	}
+
+	// Create every directory first so archive entry order never matters.
+	dirList := make([]string, 0, len(dirs))
+	for d := range dirs {
+		dirList = append(dirList, d)
+	}
+	sort.Strings(dirList)
+	for _, d := range dirList {
+		if err := os.MkdirAll(filepath.Join(absDest, filepath.FromSlash(d)), 0o755); err != nil {
 			return err
 		}
-		mode := f.Mode().Perm()
+	}
+
+	for i := range entries {
+		e := &entries[i]
+		if e.isDir {
+			continue
+		}
+		target := filepath.Join(absDest, filepath.FromSlash(e.rel))
+		mode := e.f.Mode().Perm()
 		if mode == 0 {
 			mode = 0o644
 		}
@@ -609,7 +680,7 @@ func extractZip(zipPath, dest string) error {
 		if err != nil {
 			return err
 		}
-		rc, err := f.Open()
+		rc, err := e.f.Open()
 		if err != nil {
 			_ = out.Close()
 			return err
