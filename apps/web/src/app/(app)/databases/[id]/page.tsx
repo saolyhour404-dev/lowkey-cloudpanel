@@ -59,12 +59,109 @@ const DB_COLORS: Record<string, string> = {
   redis: "bg-destructive/12 text-destructive",
 };
 
+interface ConnectionSnippet {
+  id: string;
+  label: string;
+  code: string;
+}
+
+// Connection snippets for the most common frameworks. The connection values
+// are the ones the panel generated; passwords are only included after the
+// audited reveal, otherwise a placeholder is shown.
+function buildConnectionSnippets(dbType: string, host: string, port: number, database: string, username: string, password: string): ConnectionSnippet[] {
+  const pw = password ? encodeURIComponent(password) : "<password>";
+  const raw = password || "<password>";
+  const mysqlish = dbType === "mysql" || dbType === "mariadb";
+  const laravel: string[] = [];
+  if (dbType === "postgres") {
+    laravel.push("DB_CONNECTION=pgsql");
+  } else if (dbType === "mysql") {
+    laravel.push("DB_CONNECTION=mysql");
+  } else if (dbType === "mariadb") {
+    laravel.push("DB_CONNECTION=mariadb");
+  } else if (dbType === "mongo") {
+    laravel.push("# needs mongodb/laravel-mongodb and the PHP mongodb extension", "DB_CONNECTION=mongodb");
+  }
+  if (dbType === "redis") {
+    laravel.push("# composer require predis/predis (or enable the phpredis extension)", `REDIS_HOST=${host}`, `REDIS_PORT=${port}`, `REDIS_PASSWORD=${raw}`, "REDIS_CLIENT=predis");
+  } else {
+    laravel.push(`DB_HOST=${host}`, `DB_PORT=${port}`, `DB_DATABASE=${database}`, `DB_USERNAME=${username}`, `DB_PASSWORD=${raw}`);
+  }
+
+  let flask: string[] = [];
+  let node: string[] = [];
+  let uri = "";
+  if (dbType === "postgres") {
+    uri = `postgresql://${username}:${pw}@${host}:${port}/${database}?sslmode=disable`;
+    flask = [
+      "# pip install flask sqlalchemy psycopg2-binary",
+      `# env: DATABASE_URL=postgresql+psycopg2://${username}:${pw}@${host}:${port}/${database}`,
+      "import os",
+      "from flask import Flask",
+      "from sqlalchemy import create_engine",
+      "",
+      "app = Flask(__name__)",
+      'engine = create_engine(os.environ["DATABASE_URL"])',
+    ];
+    node = ["# npm install pg", `DATABASE_URL=${uri}`];
+  } else if (mysqlish) {
+    uri = `mysql://${username}:${pw}@${host}:${port}/${database}`;
+    flask = [
+      "# pip install flask sqlalchemy pymysql cryptography",
+      `# env: DATABASE_URL=mysql+pymysql://${username}:${pw}@${host}:${port}/${database}`,
+      "import os",
+      "from flask import Flask",
+      "from sqlalchemy import create_engine",
+      "",
+      "app = Flask(__name__)",
+      'engine = create_engine(os.environ["DATABASE_URL"])',
+    ];
+    node = ["# npm install mysql2", `DATABASE_URL=${uri}`];
+  } else if (dbType === "mongo") {
+    uri = `mongodb://${username}:${pw}@${host}:${port}/${database}?authSource=admin`;
+    flask = [
+      "# pip install flask pymongo",
+      `# env: MONGO_URI=${uri}`,
+      "import os",
+      "from flask import Flask",
+      "from pymongo import MongoClient",
+      "",
+      "app = Flask(__name__)",
+      'client = MongoClient(os.environ["MONGO_URI"])',
+      `db = client["${database}"]`,
+    ];
+    node = ["# npm install mongodb", `MONGODB_URI=${uri}`];
+  } else {
+    uri = `redis://:${pw}@${host}:${port}/0`;
+    flask = [
+      "# pip install flask redis",
+      `# env: REDIS_URL=${uri}`,
+      "import os",
+      "from flask import Flask",
+      "import redis",
+      "",
+      "app = Flask(__name__)",
+      'r = redis.from_url(os.environ["REDIS_URL"])',
+    ];
+    node = ["# npm install redis", `REDIS_URL=${uri}`];
+  }
+  return [
+    { id: "laravel", label: "Laravel (.env)", code: laravel.join("\n") },
+    { id: "flask", label: "Python (Flask)", code: flask.join("\n") },
+    { id: "node", label: "Node.js", code: node.join("\n") },
+    { id: "url", label: "Connection URL", code: uri },
+  ];
+}
+
 function ConnectionTab({ detail, can }: { detail: DatabaseDetail; can: (p: string) => boolean }) {
   const [creds, setCreds] = React.useState<{ password: string; uri: string; username: string; host: string; port: number; database: string } | null>(null);
   const [externalCreds, setExternalCreds] = React.useState<string | null>(null);
+  const [snippet, setSnippet] = React.useState("laravel");
   const [busy, setBusy] = React.useState(false);
   const db = detail.database;
   const conn = detail.connection as { host: string; port: number; database: string; username: string; uri: string; external_host?: string; external_port?: number; external_uri?: string };
+  const snippets = buildConnectionSnippets(db.type, conn.host, conn.port, conn.database, conn.username, creds?.password ?? "");
+  const activeSnippet = snippets.find((s) => s.id === snippet) ?? snippets[0];
 
   const reveal = async (external: boolean) => {
     setBusy(true);
@@ -169,14 +266,46 @@ function ConnectionTab({ detail, can }: { detail: DatabaseDetail; can: (p: strin
         </Card>
       </div>
 
-      <Alert>
-        <div>
-          <AlertTitle>Connecting from an application</AlertTitle>
-          <AlertDescription>
-            Add an environment variable such as <code className="rounded bg-muted px-1 font-mono text-[11.5px]">DATABASE_URL={creds ? creds.uri : conn.uri.replace(/@/, ":<password>@")}</code> to an application on the same node and redeploy. Containers share the lowkey-net network and resolve the database by its container name.
-          </AlertDescription>
-        </div>
-      </Alert>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-[14px]">
+            <Terminal className="size-4 text-primary" /> Connect from Laravel, Python (Flask), Node.js and more
+          </CardTitle>
+          <CardDescription>
+            Copy a snippet into your application. Use the <span className="font-mono">Internal connection</span> values as environment variables (Environment Variables tab) or
+            directly in your code, then redeploy the application on the same node — containers share the <span className="font-mono">lowkey-net</span> network and resolve the
+            database by its hostname above. Reveal the credentials first to fill in the real password instead of <span className="font-mono">&lt;password&gt;</span>.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-1.5">
+            {snippets.map((s) => (
+              <Button key={s.id} variant={snippet === s.id ? "default" : "outline"} size="sm" onClick={() => setSnippet(s.id)}>
+                {s.label}
+              </Button>
+            ))}
+          </div>
+          {activeSnippet ? <CodeBlock code={activeSnippet.code} wrap maxHeight={260} /> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => (creds ? setCreds(null) : void reveal(false))} loading={busy} disabled={!can("manage") || db.status !== "running"}>
+              {creds ? <EyeOff /> : <Eye />} {creds ? "Hide password in snippets" : "Fill in the real password (audited reveal)"}
+            </Button>
+            {!creds ? <span className="text-[12px] text-muted-foreground">Snippets currently show a password placeholder.</span> : null}
+          </div>
+          {db.type === "mongo" ? (
+            <p className="text-[12px] leading-relaxed text-muted-foreground">
+              MongoDB authenticates against the <span className="font-mono">admin</span> database (<span className="font-mono">authSource=admin</span>). The generated user is a root user, so
+              any database in this instance is reachable.
+            </p>
+          ) : null}
+          {db.type === "redis" ? (
+            <p className="text-[12px] leading-relaxed text-muted-foreground">
+              Redis has no database names: the database name field is unused and every key lives in the default DB 0. Laravel needs <span className="font-mono">predis/predis</span> (or the
+              phpredis extension) to use <span className="font-mono">REDIS_CLIENT=predis</span>.
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
     </div>
   );
 }

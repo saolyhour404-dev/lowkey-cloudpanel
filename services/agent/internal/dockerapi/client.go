@@ -197,11 +197,12 @@ type ContainerJSON struct {
 	} `json:"State"`
 	RestartCount int `json:"RestartCount"`
 	Config       struct {
-		Image  string            `json:"Image"`
-		Env    []string          `json:"Env"`
-		Cmd    []string          `json:"Cmd"`
-		Labels map[string]string `json:"Labels"`
-		User   string            `json:"User"`
+		Image      string            `json:"Image"`
+		Env        []string          `json:"Env"`
+		Cmd        []string          `json:"Cmd"`
+		Labels     map[string]string `json:"Labels"`
+		User       string            `json:"User"`
+		WorkingDir string            `json:"WorkingDir"`
 	} `json:"Config"`
 	HostConfig struct {
 		Memory      int64  `json:"Memory"`
@@ -525,6 +526,38 @@ func (c *Client) PutArchive(ctx context.Context, ref, destDir string, build func
 		return fmt.Errorf("docker copy archive: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// ErrNotFound is returned (wrapped) when a container path does not exist.
+var ErrNotFound = errors.New("docker: not found")
+
+// GetArchive streams a tar archive of a file or directory inside a container
+// (GET /containers/{id}/archive). The caller must close the returned reader.
+func (c *Client) GetArchive(ctx context.Context, ref, path string) (io.ReadCloser, error) {
+	q := url.Values{"path": {path}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/containers/"+url.PathEscape(ref)+"/archive?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, ErrNotFound
+		}
+		var e struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(b, &e) == nil && e.Message != "" {
+			return nil, fmt.Errorf("docker archive: %s", e.Message)
+		}
+		return nil, fmt.Errorf("docker archive: HTTP %d", resp.StatusCode)
+	}
+	return resp.Body, nil
 }
 
 // ---------------------------------------------------------------------------

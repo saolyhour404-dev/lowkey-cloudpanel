@@ -1395,6 +1395,7 @@ func staticDockerfile(c *Context, port int, det Detection) (string, error) {
 			"if [ ! -f /out/index.html ]; then f=$(find /out -maxdepth 4 -name index.html | head -n1); " +
 			"if [ -n \"$f\" ]; then d=$(dirname \"$f\"); mkdir -p /out2; cp -a \"$d\"/. /out2/; rm -rf /out; mv /out2 /out; fi; fi\n")
 		b.WriteString("\nFROM nginxinc/nginx-unprivileged:1-alpine AS runtime\n")
+		b.WriteString("WORKDIR /usr/share/nginx/html\n")
 		b.WriteString("COPY --from=build --chown=1000:1000 /out /usr/share/nginx/html\n")
 	} else {
 		src := "."
@@ -1402,6 +1403,7 @@ func staticDockerfile(c *Context, port int, det Detection) (string, error) {
 			src = publish
 		}
 		b.WriteString("FROM nginxinc/nginx-unprivileged:1-alpine AS runtime\n")
+		b.WriteString("WORKDIR /usr/share/nginx/html\n")
 		if src == "." {
 			b.WriteString("COPY --chown=1000:1000 . /usr/share/nginx/html\n")
 		} else {

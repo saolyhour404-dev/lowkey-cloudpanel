@@ -66,39 +66,47 @@ type DeployProgress struct {
 
 // Agent gateway RPC methods (control plane → agent, unless noted).
 const (
-	MPing              = "ping"
-	MNodeInfo          = "node.info"
-	MContainerList     = "container.list"
-	MContainerInspect  = "container.inspect"
-	MContainerAction   = "container.action"
-	MContainerStats    = "container.stats"
-	MContainerLogs     = "container.logs"
-	MTerminalOpen      = "terminal.open"
-	MLogsSubscribe     = "logs.subscribe"
-	MImagePull         = "image.pull"
-	MDeployRun         = "deploy.run"
-	MAppAction         = "app.action"
-	MWorkerDeploy      = "worker.deploy"
-	MWorkerAction      = "worker.action"
-	MCronRun           = "cron.run"
-	MDatabaseCreate    = "database.create"
-	MDatabaseAction    = "database.action"
-	MDatabaseBackup    = "database.backup"
-	MDatabaseRestore   = "database.restore"
-	MBackupDelete      = "backup.delete"
-	MBackupVerify      = "backup.verify"
-	MVolumeBackup      = "volume.backup"
-	MVolumeRestore     = "volume.restore"
-	MProxyApply        = "proxy.apply"
-	MProxyStatus       = "proxy.status"
-	MFilesList         = "files.list"
-	MFilesRead         = "files.read"
-	MFilesWrite        = "files.write"
-	MFilesMkdir        = "files.mkdir"
-	MFilesRename       = "files.rename"
-	MFilesDelete       = "files.delete"
-	MFilesChmod        = "files.chmod"
-	MFilesUsage        = "files.usage"
+	MPing             = "ping"
+	MNodeInfo         = "node.info"
+	MContainerList    = "container.list"
+	MContainerInspect = "container.inspect"
+	MContainerAction  = "container.action"
+	MContainerStats   = "container.stats"
+	MContainerLogs    = "container.logs"
+	MTerminalOpen     = "terminal.open"
+	MLogsSubscribe    = "logs.subscribe"
+	MImagePull        = "image.pull"
+	MDeployRun        = "deploy.run"
+	MAppAction        = "app.action"
+	MWorkerDeploy     = "worker.deploy"
+	MWorkerAction     = "worker.action"
+	MCronRun          = "cron.run"
+	MDatabaseCreate   = "database.create"
+	MDatabaseAction   = "database.action"
+	MDatabaseBackup   = "database.backup"
+	MDatabaseRestore  = "database.restore"
+	MBackupDelete     = "backup.delete"
+	MBackupVerify     = "backup.verify"
+	MVolumeBackup     = "volume.backup"
+	MVolumeRestore    = "volume.restore"
+	MProxyApply       = "proxy.apply"
+	MProxyStatus      = "proxy.status"
+	MFilesList        = "files.list"
+	MFilesRead        = "files.read"
+	MFilesWrite       = "files.write"
+	MFilesMkdir       = "files.mkdir"
+	MFilesRename      = "files.rename"
+	MFilesDelete      = "files.delete"
+	MFilesChmod       = "files.chmod"
+	MFilesUsage       = "files.usage"
+
+	// Application container files (project file editor).
+	MAppFilesList      = "appfiles.list"
+	MAppFilesRead      = "appfiles.read"
+	MAppFilesWrite     = "appfiles.write"
+	MAppFilesMkdir     = "appfiles.mkdir"
+	MAppFilesRename    = "appfiles.rename"
+	MAppFilesDelete    = "appfiles.delete"
 	MFirewallStatus    = "firewall.status"
 	MFirewallApply     = "firewall.apply"
 	MSSHKeysSync       = "sshkeys.sync"
@@ -633,6 +641,47 @@ type FileChmodRequest struct {
 	Volume string `json:"volume"`
 	Path   string `json:"path"`
 	Mode   string `json:"mode"` // octal e.g. "0644"
+}
+
+// Application container files: paths are relative to the container's working
+// directory (normally /app, the project root). An empty path is the root.
+type AppFileListRequest struct {
+	Container string `json:"container"`
+	Path      string `json:"path"`
+}
+
+type AppFileListResponse struct {
+	Root    string      `json:"root"`
+	Entries []FileEntry `json:"entries"`
+}
+
+type AppFileReadRequest struct {
+	Container string `json:"container"`
+	Path      string `json:"path"`
+	MaxBytes  int64  `json:"max_bytes,omitempty"`
+}
+
+type AppFileWriteRequest struct {
+	Container string `json:"container"`
+	Path      string `json:"path"`
+	Content   string `json:"content"` // base64
+}
+
+type AppFileMkdirRequest struct {
+	Container string `json:"container"`
+	Path      string `json:"path"`
+}
+
+type AppFileRenameRequest struct {
+	Container string `json:"container"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+}
+
+type AppFileDeleteRequest struct {
+	Container string `json:"container"`
+	Path      string `json:"path"`
+	Recursive bool   `json:"recursive,omitempty"`
 }
 
 // ---------------------------------------------------------------------------

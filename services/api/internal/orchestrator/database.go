@@ -28,16 +28,20 @@ type DatabaseTypeInfo struct {
 	DefaultPort    int      `json:"default_port"`
 	DataDir        string   `json:"-"`
 	HasUsername    bool     `json:"has_username"`
+	MinMemoryMB    int      `json:"min_memory_mb"`
 	ImageTemplate  string   `json:"-"`
 }
 
-// DatabaseCatalog lists supported managed database engines.
+// DatabaseCatalog lists supported managed database engines. MinMemoryMB is the
+// smallest container memory limit the engine starts reliably with: MySQL 8.4
+// and MongoDB 7 crash-loop below roughly 512 MB (WiredTiger reserves a 256 MB
+// cache plus overhead).
 var DatabaseCatalog = []DatabaseTypeInfo{
-	{Type: "postgres", Label: "PostgreSQL", Description: "Relational database with pg_dump/pg_restore backups.", DefaultVersion: "16", Versions: []string{"16", "17", "15", "14"}, DefaultPort: 5432, DataDir: "/var/lib/postgresql/data", HasUsername: true},
-	{Type: "mysql", Label: "MySQL", Description: "Popular relational database (Oracle MySQL).", DefaultVersion: "8.4", Versions: []string{"8.4", "8.0"}, DefaultPort: 3306, DataDir: "/var/lib/mysql", HasUsername: true},
-	{Type: "mariadb", Label: "MariaDB", Description: "Community-developed MySQL-compatible database.", DefaultVersion: "11.4", Versions: []string{"11.4", "10.11"}, DefaultPort: 3306, DataDir: "/var/lib/mysql", HasUsername: true},
-	{Type: "mongo", Label: "MongoDB", Description: "Document database with mongodump/mongorestore backups.", DefaultVersion: "7.0", Versions: []string{"7.0", "6.0"}, DefaultPort: 27017, DataDir: "/data/db", HasUsername: true},
-	{Type: "redis", Label: "Redis", Description: "In-memory key/value store with password auth and RDB persistence.", DefaultVersion: "7.4", Versions: []string{"7.4", "7.2"}, DefaultPort: 6379, DataDir: "/data", HasUsername: false},
+	{Type: "postgres", Label: "PostgreSQL", Description: "Relational database with pg_dump/pg_restore backups.", DefaultVersion: "16", Versions: []string{"16", "17", "15", "14"}, DefaultPort: 5432, DataDir: "/var/lib/postgresql/data", HasUsername: true, MinMemoryMB: 128},
+	{Type: "mysql", Label: "MySQL", Description: "Popular relational database (Oracle MySQL).", DefaultVersion: "8.4", Versions: []string{"8.4", "8.0"}, DefaultPort: 3306, DataDir: "/var/lib/mysql", HasUsername: true, MinMemoryMB: 512},
+	{Type: "mariadb", Label: "MariaDB", Description: "Community-developed MySQL-compatible database.", DefaultVersion: "11.4", Versions: []string{"11.4", "10.11"}, DefaultPort: 3306, DataDir: "/var/lib/mysql", HasUsername: true, MinMemoryMB: 256},
+	{Type: "mongo", Label: "MongoDB", Description: "Document database with mongodump/mongorestore backups.", DefaultVersion: "7.0", Versions: []string{"7.0", "6.0"}, DefaultPort: 27017, DataDir: "/data/db", HasUsername: true, MinMemoryMB: 512},
+	{Type: "redis", Label: "Redis", Description: "In-memory key/value store with password auth and RDB persistence.", DefaultVersion: "7.4", Versions: []string{"7.4", "7.2"}, DefaultPort: 6379, DataDir: "/data", HasUsername: false, MinMemoryMB: 64},
 }
 
 // DatabaseTypeInfoFor returns catalog info for a database type.

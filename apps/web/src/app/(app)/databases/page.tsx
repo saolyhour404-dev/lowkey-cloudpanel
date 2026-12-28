@@ -127,7 +127,7 @@ export function CreateDatabaseDialog({ open, onOpenChange, defaultProjectId }: {
               <button
                 key={t.type}
                 type="button"
-                onClick={() => setForm((s) => ({ ...s, type: t.type, version: t.default_version }))}
+                onClick={() => setForm((s) => ({ ...s, type: t.type, version: t.default_version, memory_limit_mb: String(Math.max(Number(s.memory_limit_mb) || 0, t.min_memory_mb || 64)) }))}
                 className={`rounded-lg border px-2.5 py-2.5 text-left transition-colors ${form.type === t.type ? "border-primary/60 bg-primary/8" : "border-border hover:bg-accent/60"}`}
               >
                 <div className="flex items-center gap-2">
@@ -192,8 +192,13 @@ export function CreateDatabaseDialog({ open, onOpenChange, defaultProjectId }: {
             <Field label="CPU limit (cores)" htmlFor="db-cpu" error={serverFields.cpu_limit}>
               <Input id="db-cpu" type="number" step="0.05" min={0.05} value={form.cpu_limit} onChange={(e) => set("cpu_limit", e.target.value)} />
             </Field>
-            <Field label="Memory limit (MB)" htmlFor="db-mem" error={serverFields.memory_limit_mb}>
-              <Input id="db-mem" type="number" step="64" min={64} value={form.memory_limit_mb} onChange={(e) => set("memory_limit_mb", e.target.value)} />
+            <Field
+              label="Memory limit (MB)"
+              htmlFor="db-mem"
+              error={serverFields.memory_limit_mb}
+              hint={activeType ? `Minimum ${activeType.min_memory_mb ?? 64} MB for ${activeType.label} (MySQL 8.4 and MongoDB need at least 512 MB).` : undefined}
+            >
+              <Input id="db-mem" type="number" step="64" min={activeType?.min_memory_mb ?? 64} value={form.memory_limit_mb} onChange={(e) => set("memory_limit_mb", e.target.value)} />
             </Field>
             <Field label="Storage reservation (MB)" htmlFor="db-storage" error={serverFields.storage_mb} hint="Used for scheduling capacity. Data lives on the node's disk.">
               <Input id="db-storage" type="number" step="512" min={128} value={form.storage_mb} onChange={(e) => set("storage_mb", e.target.value)} />

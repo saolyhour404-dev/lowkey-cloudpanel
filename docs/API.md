@@ -182,10 +182,21 @@ curl -s -X POST https://panel.example.com/api/v1/databases/<db-id>/credentials/r
   -H "Authorization: Bearer $TOKEN"
 ```
 
+Engines: PostgreSQL 14-17, MySQL 8.0/8.4, MariaDB 10.11/11.4, MongoDB 6.0/7.0 and Redis 7.2/7.4.
+Each engine has a minimum memory limit (`min_memory_mb` on `GET /databases/types`): MySQL 8.4 and
+MongoDB need at least 512 MB, MariaDB 256 MB, PostgreSQL 128 MB and Redis 64 MB; lower values are
+rejected with a field error and a crash-looping engine fails provisioning immediately with its logs.
+
 Databases are reachable only on the shared `lowkey-net` Docker network by container name unless
-`external_access` was requested at creation (a random high port is then published on the node).
-Delete without data loss: `DELETE /databases/{id}`. Permanent deletion requires
-`?delete_volume=true&confirm=<database name>`.
+`external_access` was requested at creation (a random high port is then published on the node and
+opened in UFW). The connection values map directly to application environment variables — for
+example Laravel `DB_CONNECTION` (`pgsql`/`mysql`/`mariadb`), `DB_HOST`, `DB_PORT`, `DB_DATABASE`,
+`DB_USERNAME`, `DB_PASSWORD` (or `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD`), and for Python Flask
+`DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/db` (or `mysql+pymysql://…`), `MONGO_URI` or
+`REDIS_URL`. The database detail page in the dashboard generates ready-to-copy snippets for Laravel,
+Python (Flask), Node.js and the raw URL. `POST /databases/{id}/credentials/reveal` returns the
+password and URI (audited). Delete without data loss: `DELETE /databases/{id}`. Permanent deletion
+requires `?delete_volume=true&confirm=<database name>`.
 
 ### Domains & proxy
 
@@ -251,6 +262,26 @@ resolved, traversal rejected):
 | DELETE | `/files?volume_id=&path=&recursive=true` | Delete file/directory |
 
 All writes are audited and capped by `LOWKEY_MAX_FILE_TRANSFER_MB` (default 16).
+
+### Application project files
+
+Browse and edit the files of a running application container (the application's **Files** tab).
+Paths are relative to the container's working directory (the project root, normally `/app`; static
+sites use `/usr/share/nginx/html`). Edits target the first replica's live container filesystem, are
+audited, and are replaced on the next deployment:
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/applications/{id}/files?path=` | List a project directory (`root`, `entries`) |
+| GET | `/applications/{id}/files/read?path=` | Read a file (text, or base64 for binary) |
+| PUT | `/applications/{id}/files/write` | `{path, content(base64)}` (max 32 MB) |
+| POST | `/applications/{id}/files/mkdir` | `{path}` |
+| POST | `/applications/{id}/files/rename` | `{from, to}` |
+| DELETE | `/applications/{id}/files?path=&recursive=true` | Delete a file or directory |
+
+Listing uses `find` in Debian-based images and falls back to Docker's archive API for Alpine/BusyBox
+or shell-less images; reads and writes use the archive API with the container's runtime user, so
+files created through the editor stay owned by the application user.
 
 ### API tokens & outgoing webhooks
 

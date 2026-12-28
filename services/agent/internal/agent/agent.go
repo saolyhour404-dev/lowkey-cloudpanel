@@ -461,6 +461,9 @@ func (a *Agent) handleRPC(ctx context.Context, method string, params json.RawMes
 	case protocol.MFilesList, protocol.MFilesRead, protocol.MFilesWrite, protocol.MFilesMkdir, protocol.MFilesRename,
 		protocol.MFilesDelete, protocol.MFilesChmod, protocol.MFilesUsage:
 		return a.rpcFiles(ctx, method, params)
+	case protocol.MAppFilesList, protocol.MAppFilesRead, protocol.MAppFilesWrite, protocol.MAppFilesMkdir,
+		protocol.MAppFilesRename, protocol.MAppFilesDelete:
+		return a.rpcAppFiles(ctx, method, params)
 	case protocol.MFirewallStatus:
 		return a.rpcFirewallStatus(ctx)
 	case protocol.MFirewallApply:

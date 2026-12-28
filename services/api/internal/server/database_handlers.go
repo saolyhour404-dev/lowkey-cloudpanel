@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -78,6 +79,9 @@ func (s *Server) handleCreateDatabase(c *gin.Context) {
 	}
 	if req.StorageMB < 128 || req.StorageMB > 1048576 {
 		fields["storage_mb"] = "Storage must be between 128 MB and 1048576 MB."
+	}
+	if info, ok := orchestrator.DatabaseTypeInfoFor(req.Type); ok && req.MemoryLimitMB < info.MinMemoryMB {
+		fields["memory_limit_mb"] = fmt.Sprintf("%s needs at least %d MB of memory to start reliably.", info.Label, info.MinMemoryMB)
 	}
 	if len(fields) > 0 {
 		abortFieldErrors(c, fields)

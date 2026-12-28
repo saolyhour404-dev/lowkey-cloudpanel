@@ -794,6 +794,7 @@ export interface DatabaseTypeInfo {
   versions: string[];
   default_port: number;
   has_username: boolean;
+  min_memory_mb: number;
 }
 
 export interface NodeExtension {

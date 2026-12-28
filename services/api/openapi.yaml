@@ -901,6 +901,82 @@ paths:
       responses:
         '200': { description: Source stored with checksum }
         '413': { description: Archive too large }
+  /applications/{id}/files:
+    get:
+      tags: [Applications]
+      summary: List project files inside the running application container (relative to its working directory)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: path, in: query, schema: { type: string }, description: 'Directory relative to the container working directory (empty = project root, normally /app)' }
+      responses:
+        '200': { description: Container project root and directory entries }
+        '422': { description: Agent error (no running container, path traversal, directory missing) }
+    delete:
+      tags: [Applications]
+      summary: Delete a project file or directory inside the running application container
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: recursive, in: query, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /applications/{id}/files/read:
+    get:
+      tags: [Applications]
+      summary: Read a project file from the running application container
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: File content (plain text, or base64 for binary files) }
+  /applications/{id}/files/write:
+    put:
+      tags: [Applications]
+      summary: Write a project file inside the running application container (base64 content, max 32 MB)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, content]
+              properties:
+                path: { type: string }
+                content: { type: string, contentEncoding: base64 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '413': { description: File too large }
+  /applications/{id}/files/mkdir:
+    post:
+      tags: [Applications]
+      summary: Create a directory inside the running application container
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /applications/{id}/files/rename:
+    post:
+      tags: [Applications]
+      summary: Rename or move a project path inside the running application container
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to]
+              properties:
+                from: { type: string }
+                to: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
   /applications/{id}/logs:
     get:
       tags: [Applications]

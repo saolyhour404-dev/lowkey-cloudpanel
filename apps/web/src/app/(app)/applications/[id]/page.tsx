@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   ChevronDown,
   Copy,
+  FolderOpen,
   Globe,
   HardDrive,
   KeyRound,
@@ -57,6 +58,7 @@ import type { Deployment } from "@lowkey/types";
 import { ApplicationForm, applicationToPayload, type ApplicationPayload } from "@/components/application-form";
 import { DomainsTable } from "@/components/application/domains-tab";
 import { EnvTab } from "@/components/application/env-tab";
+import { FilesTab } from "@/components/application/files-tab";
 import { OverviewTab } from "@/components/application/overview-tab";
 import { BuildTab, LogsTab, MetricsTab, SettingsTab, StorageTab, TerminalTab, WorkersTab } from "@/components/application/runtime-tabs";
 import { DeploymentsTable } from "@/components/deployments-table";
@@ -72,6 +74,7 @@ const TABS = [
   { value: "metrics", label: "Metrics", icon: Activity },
   { value: "domains", label: "Domains", icon: Globe },
   { value: "env", label: "Environment Variables", icon: KeyRound },
+  { value: "files", label: "Files", icon: FolderOpen },
   { value: "build", label: "Build & Runtime", icon: Wrench },
   { value: "workers", label: "Workers", icon: Users },
   { value: "storage", label: "Storage", icon: HardDrive },
@@ -319,6 +322,9 @@ function ApplicationDetail({ id }: { id: string }) {
         </TabsContent>
         <TabsContent value="env">
           <EnvTab appId={id} can={can} />
+        </TabsContent>
+        <TabsContent value="files">
+          <FilesTab {...tabProps} />
         </TabsContent>
         <TabsContent value="build">
           <BuildTab {...tabProps} />

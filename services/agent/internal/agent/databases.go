@@ -175,6 +175,11 @@ func (a *Agent) waitDatabaseHealthy(ctx context.Context, container string, eng *
 		info, err := a.docker.InspectContainer(ctx, container)
 		if err != nil {
 			lastErr = err.Error()
+		} else if info.RestartCount > 0 || info.State.Restarting {
+			// Fail fast instead of waiting out the whole health timeout: a fresh
+			// database container that is already restarting is crash-looping,
+			// typically because its memory limit is too small for the engine.
+			return fmt.Errorf("database container is crash-looping (exit code %d after %d restart(s)); the memory limit may be too small for this engine (MySQL 8.4 and MongoDB need at least 512 MB) - see the database logs below", info.State.ExitCode, info.RestartCount)
 		} else if !info.State.Running {
 			return fmt.Errorf("container exited with code %d", info.State.ExitCode)
 		} else {
@@ -314,6 +319,11 @@ func (a *Agent) rpcDatabaseCreate(ctx context.Context, raw json.RawMessage) (any
 					res.ExternalPort = p
 				}
 			}
+		}
+		if res.ExternalPort > 0 {
+			// The published port is useless behind an active UFW default-deny
+			// policy unless it is opened for the database as well.
+			a.allowInboundPortBestEffort(res.ExternalPort)
 		}
 	}
 	return res, nil
