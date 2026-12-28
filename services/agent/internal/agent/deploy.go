@@ -763,12 +763,25 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 	baseName := "lk-" + sanitizeName(spec.Slug) + "-" + shortID(spec.DeploymentID)
 	memBytes := spec.Limits.MemoryMB * 1024 * 1024
 	var created []string
+	// Previous containers that were stopped to free the stable public port for
+	// the new first replica. They are started again if the rollout fails, so a
+	// failed deployment never leaves the previous version offline.
+	var stoppedOld []string
+	restartStoppedOld := func() {
+		for _, name := range stoppedOld {
+			cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			_ = a.docker.StartContainer(cctx, name)
+			cancel()
+		}
+		stoppedOld = nil
+	}
 	cleanup := func() {
 		for _, name := range created {
 			cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			_ = a.docker.RemoveContainer(cctx, name, true, false)
 			cancel()
 		}
+		restartStoppedOld()
 	}
 
 	env := envSlice(spec.Env)
@@ -786,16 +799,28 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 	if restart == "" {
 		restart = "unless-stopped"
 	}
-	// Reserve the random public port explicitly for the first replica. Giving
+	// Reserve the public host port explicitly for the first replica. Giving
 	// Docker two automatic HostPort "0" bindings for the same container port makes
 	// it use the same random port for both bindings, which fails to bind.
+	// The previously assigned port (spec.PublicPort) is kept whenever it can
+	// still be bound so the default access URL does not change on restart,
+	// redeploy, rollback or scale; the old first replica still holding it is
+	// stopped first (and restarted by cleanup if the rollout fails).
 	publicPort := 0
 	if spec.PublicAccess {
-		p, perr := allocatePublicPort()
+		var perr error
+		if want := spec.PublicPort; want > 0 && want <= 65535 {
+			stoppedOld = append(stoppedOld, a.stopContainersHoldingPublicPort(ctx, want, spec.ExistingContainers)...)
+			// Docker releases the port shortly after the old container stops.
+			ready := func(p int) bool { return waitPublicPortBindable(p, 2*time.Second) }
+			publicPort, perr = choosePublicPort(want, ready, allocatePublicPort)
+		} else {
+			publicPort, perr = allocatePublicPort()
+		}
 		if perr != nil {
+			cleanup()
 			return nil, fmt.Errorf("allocate public port for default access: %w", perr)
 		}
-		publicPort = p
 	}
 
 	for i := 0; i < spec.Replicas; i++ {
@@ -811,6 +836,7 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 		for attempt := 0; attempt < 8; attempt++ {
 			p, perr := allocateLoopbackPort()
 			if perr != nil {
+				cleanup()
 				return nil, fmt.Errorf("allocate loopback port: %w", perr)
 			}
 			if p != publicPort {
@@ -819,6 +845,7 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 			}
 		}
 		if loopPort == 0 {
+			cleanup()
 			return nil, errors.New("could not allocate a unique loopback port")
 		}
 		portBindings := []dockerapi.PortBinding{{HostIP: "127.0.0.1", HostPort: strconv.Itoa(loopPort)}}
@@ -913,6 +940,76 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 		cancel()
 	}
 	return result, nil
+}
+
+// publicPortBindable reports whether hostPort can currently be bound on the
+// public interface (0.0.0.0).
+func publicPortBindable(port int) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// waitPublicPortBindable polls until the port can be bound or timeout elapses.
+func waitPublicPortBindable(port int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if publicPortBindable(port) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// choosePublicPort keeps want when it is still bindable, otherwise it calls
+// allocate to pick a fresh random port.
+func choosePublicPort(want int, bindable func(int) bool, allocate func() (int, error)) (int, error) {
+	if want > 0 && want <= 65535 && bindable(want) {
+		return want, nil
+	}
+	return allocate()
+}
+
+// stopContainersHoldingPublicPort stops running containers of this application
+// that publish hostPort on the public interface, so the replacement container
+// can bind the same port. It returns the names of the containers it stopped.
+func (a *Agent) stopContainersHoldingPublicPort(ctx context.Context, port int, existing []string) []string {
+	want := strconv.Itoa(port)
+	var stopped []string
+	for _, name := range existing {
+		if name == "" {
+			continue
+		}
+		info, err := a.docker.InspectContainer(ctx, name)
+		if err != nil || !info.State.Running {
+			continue
+		}
+		holds := false
+		for _, bindings := range info.NetworkSettings.Ports {
+			for _, b := range bindings {
+				if b.HostPort == want && (b.HostIP == "0.0.0.0" || b.HostIP == "::" || b.HostIP == "") {
+					holds = true
+				}
+			}
+		}
+		if !holds {
+			continue
+		}
+		if err := a.docker.StopContainer(ctx, name, 10); err != nil {
+			continue
+		}
+		stopped = append(stopped, name)
+	}
+	return stopped
 }
 
 // allocatePublicPort finds a free TCP port on 0.0.0.0 by briefly binding an

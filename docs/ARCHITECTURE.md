@@ -43,7 +43,7 @@
 | Private control plane | `lowkey-api` REST/WS (8080), PostgreSQL, Redis | Loopback only (Caddy proxies) |
 | Agent gateway | `lowkey-api` mTLS listener (8443) | Worker nodes only; mutual TLS with node certificates |
 | Worker node | Docker Engine, `lowkey-agent` | Agent has no public API; local mTLS status listener on loopback |
-| Workloads | Application / database / worker containers | Replicas publish loopback ports for node Caddy; the first replica of each app also publishes a random public port on `0.0.0.0` as its default `http://<node-ip>:<port>` access URL (opened in UFW). DB ports are never published unless explicitly enabled |
+| Workloads | Application / database / worker containers | Replicas publish loopback ports for node Caddy; the first replica of each app also publishes a stable public port on `0.0.0.0` as its default `http://<node-ip>:<port>` access URL (assigned once, reused on redeploy/rollback, opened in UFW). DB ports are never published unless explicitly enabled |
 
 Docker sockets never leave the node. The agent is the only process with Docker access,
 and it exposes a **fixed, allow-listed command protocol** — never an arbitrary shell.
@@ -176,7 +176,7 @@ Agent
       ▼
 Control Plane
   • marks deployment running, sets current image/deployment, updates replicas, stores `default_url`
-    (`http://<node public ip>:<random public port>`) on the application
+    (`http://<node public ip>:<public port>`) on the application
   • re-renders Caddy routes for all domains of the app and pushes `proxy.apply` to the node
   • DNS and live TLS certificate verification run on demand and from a periodic job every 2 minutes
   • stops/removes previous containers (rollback keeps previous image reference for one-click rollback)
@@ -228,10 +228,13 @@ Manual node selection (`node_id` on the application) bypasses the scheduler.
   with ports 80/443 free.
 - **Application upstreams**: every replica publishes on `127.0.0.1:<allocated_port>`;
   Caddy load-balances across replica ports. The first replica of each application additionally
-  binds the app container port to `0.0.0.0:<random_port>`; the control plane records
-  `public_port`/`default_url` (`http://<node public ip>:<random_port>`) so a freshly deployed app is
-  reachable immediately without DNS. The random port is opened in UFW by the agent when UFW is
-  active and kept when the firewall is re-applied from the panel.
+  binds the app container port to `0.0.0.0:<public_port>`; the control plane records
+  `public_port`/`default_url` (`http://<node public ip>:<public_port>`) so a freshly deployed app is
+  reachable immediately without DNS. The public port is chosen on the first deployment and reused
+  by every later deployment (redeploy, rollback, scale): the agent stops the previous first replica
+  that holds the port for the rollout and restarts it if the new replica fails, falling back to a
+  fresh port only when the old one can no longer be bound. It is opened in UFW by the agent when
+  UFW is active and kept when the firewall is re-applied from the panel.
 - **Container network**: `lowkey-net` Docker bridge per node for application ↔ database
   traffic by container name. Databases publish no host ports unless external access is
   explicitly enabled (and then only the database port, with a firewall rule).

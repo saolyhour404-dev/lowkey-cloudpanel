@@ -317,9 +317,14 @@ type DeploySpec struct {
 	PreviousImage      string                  `json:"previous_image,omitempty"`
 	ExistingContainers []string                `json:"existing_containers,omitempty"`
 	AllowPrivileged    bool                    `json:"allow_privileged,omitempty"`
-	// PublicAccess publishes the first replica on 0.0.0.0 with a random host
-	// port (returned as ReplicaInfo.PublicHostPort) for default IP:port access.
+	// PublicAccess publishes the first replica on 0.0.0.0 with a host port
+	// (returned as ReplicaInfo.PublicHostPort) for default IP:port access.
 	PublicAccess bool `json:"public_access,omitempty"`
+	// PublicPort asks the agent to keep using this public host port for the
+	// first replica so the default access URL survives restarts, redeploys,
+	// rollbacks and scaling. The agent falls back to a fresh port when it can
+	// no longer be bound.
+	PublicPort int `json:"public_port,omitempty"`
 }
 
 type ReplicaInfo struct {

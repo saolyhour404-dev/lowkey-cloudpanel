@@ -39,6 +39,28 @@ func TestAllocateLoopbackPort(t *testing.T) {
 	_ = ln.Close()
 }
 
+func TestChoosePublicPortKeepsStablePort(t *testing.T) {
+	// The application's previous public port is reused when it is still free,
+	// so the default access URL survives restarts and redeploys.
+	got, err := choosePublicPort(34567, func(p int) bool { return p == 34567 }, func() (int, error) { return 40000, nil })
+	if err != nil || got != 34567 {
+		t.Fatalf("choosePublicPort with free wanted port = %d, %v; want 34567", got, err)
+	}
+	// When the old port is taken, a fresh port is allocated.
+	got, err = choosePublicPort(34567, func(int) bool { return false }, func() (int, error) { return 40001, nil })
+	if err != nil || got != 40001 {
+		t.Fatalf("choosePublicPort with busy wanted port = %d, %v; want 40001", got, err)
+	}
+	// Out-of-range values are ignored and never probed.
+	for _, invalid := range []int{0, -1, 70000} {
+		called := false
+		got, err = choosePublicPort(invalid, func(int) bool { called = true; return true }, func() (int, error) { return 40002, nil })
+		if err != nil || got != 40002 || called {
+			t.Errorf("choosePublicPort(%d) = %d, %v (probed=%v); want fresh 40002 from allocator", invalid, got, err, called)
+		}
+	}
+}
+
 func TestSingleTopLevelDir(t *testing.T) {
 	root := t.TempDir()
 	// Empty root -> no auto descent.

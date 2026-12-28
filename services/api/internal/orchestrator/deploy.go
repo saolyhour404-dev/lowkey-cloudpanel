@@ -450,8 +450,13 @@ func (o *Orchestrator) buildDeploySpec(ctx context.Context, app *store.Applicati
 		Extensions:       app.Extensions,
 		ComposeFile:      app.ComposeFile,
 		ComposeContent:   deref(app.ComposeContent),
-		// Publish the first replica on a random public port for default IP:port access.
+		// Publish the first replica on the public interface for default IP:port
+		// access, reusing the application's existing public port when possible
+		// so the access URL stays stable across restarts and deployments.
 		PublicAccess: app.Port > 0,
+	}
+	if app.PublicPort != nil && *app.PublicPort > 0 && *app.PublicPort <= 65535 {
+		spec.PublicPort = *app.PublicPort
 	}
 
 	// Build args: stored JSON overrides plus "both"/"build" scoped env vars.
