@@ -64,6 +64,7 @@ import { BuildTab, LogsTab, MetricsTab, SettingsTab, StorageTab, TerminalTab, Wo
 import { DeploymentsTable } from "@/components/deployments-table";
 import { ConfirmDialog, ErrorState, LoadingState, StatusBadge } from "@/components/shared";
 import { apiGet, apiPatch, apiPost, errorMessage } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { useAppDetail, type AppDetail } from "@/lib/app-detail";
 import { useMe } from "@/lib/queries";
 
@@ -275,7 +276,11 @@ function ApplicationDetail({ id }: { id: string }) {
                 <DropdownMenuItem disabled={!can("deploy") || isDeploying} onSelect={() => setRollbackOpen(true)}>
                   <RotateCcw /> Roll back…
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => { void navigator.clipboard.writeText(id); toast.success("Application ID copied"); }}>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    void copyText(id).then((ok) => (ok ? toast.success("Application ID copied") : toast.error("Could not access the clipboard")));
+                  }}
+                >
                   <Copy /> Copy ID
                 </DropdownMenuItem>
                 {primaryDomain ? (

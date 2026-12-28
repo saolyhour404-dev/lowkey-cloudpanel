@@ -24,6 +24,7 @@ import {
   type BadgeProps,
 } from "@lowkey/ui";
 import { errorMessage } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 
 // ------------------------------------------------------------------ Page header
 export function PageHeader({
@@ -179,12 +180,12 @@ export function RelativeTime({ value, className }: { value: string | null | unde
 export function CopyButton({ value, label = "Copy", className, variant = "ghost", size = "icon-sm" }: { value: string; label?: string; className?: string; variant?: "ghost" | "outline" | "secondary"; size?: "icon-sm" | "sm" | "default" }) {
   const [copied, setCopied] = React.useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyText(value);
+    if (ok) {
       setCopied(true);
       toast.success("Copied to clipboard");
       setTimeout(() => setCopied(false), 1600);
-    } catch {
+    } else {
       toast.error("Could not access the clipboard");
     }
   };

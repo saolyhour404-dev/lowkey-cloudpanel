@@ -11,6 +11,7 @@ import { CodeBlock } from "@/components/code-block";
 import { ExtensionPaths } from "@/components/extension-paths";
 import { InfoRow } from "@/components/shared";
 import { apiGet, apiPost, apiUpload, errorMessage } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import type { ExtensionInfo } from "@lowkey/types";
 import type { TabProps } from "@/lib/app-detail";
 
@@ -107,10 +108,9 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
 
   const ports = replicas.map((r) => `${r.container_name} → 127.0.0.1:${r.host_port}`);
   const copyURL = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       toast.success("URL copied", { description: url });
-    } catch {
+    } else {
       toast.error("Could not copy to clipboard");
     }
   };

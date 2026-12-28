@@ -32,6 +32,7 @@ import type { ApplicationListItem, ProjectWithStats } from "@lowkey/types";
 import { ApplicationForm, type ApplicationPayload } from "@/components/application-form";
 import { ConfirmDialog, EmptyState, ErrorState, PageHeader, RelativeTime, StatusBadge, TableSkeleton } from "@/components/shared";
 import { apiDelete, apiGet, apiPost, errorMessage, qs } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { useUIStore } from "@/stores/ui-store";
 
 function sourceLabel(a: ApplicationListItem): string {
@@ -280,15 +281,22 @@ function ApplicationsContent() {
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onSelect={() => {
-                                  void navigator.clipboard.writeText(a.default_url!);
-                                  toast.success("Default URL copied", { description: a.default_url! });
+                                  void copyText(a.default_url!).then((ok) =>
+                                    ok
+                                      ? toast.success("Default URL copied", { description: a.default_url! })
+                                      : toast.error("Could not access the clipboard"),
+                                  );
                                 }}
                               >
                                 <Copy /> Copy default URL
                               </DropdownMenuItem>
                             </>
                           ) : null}
-                          <DropdownMenuItem onSelect={() => { void navigator.clipboard.writeText(a.id); toast.success("Application ID copied"); }}>
+                          <DropdownMenuItem
+                            onSelect={() => {
+                              void copyText(a.id).then((ok) => (ok ? toast.success("Application ID copied") : toast.error("Could not access the clipboard")));
+                            }}
+                          >
                             <Copy /> Copy ID
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
