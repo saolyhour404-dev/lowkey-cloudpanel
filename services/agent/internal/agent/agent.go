@@ -530,6 +530,20 @@ func envSlice(m map[string]string) []string {
 	return out
 }
 
+// setEnvValue returns env with KEY=value set, replacing any existing entries
+// for the same key.
+func setEnvValue(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+value)
+}
+
 func (a *Agent) safeDataPath(parts ...string) (string, error) {
 	base := a.cfg.DataDir
 	for _, p := range parts {

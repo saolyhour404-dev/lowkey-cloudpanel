@@ -39,6 +39,24 @@ func TestAllocateLoopbackPort(t *testing.T) {
 	_ = ln.Close()
 }
 
+func TestSetEnvValueOverridesPORT(t *testing.T) {
+	env := []string{"HOST=0.0.0.0", "PORT=44831", "NODE_ENV=production"}
+	got := setEnvValue(env, "PORT", "3000")
+	want := []string{"HOST=0.0.0.0", "NODE_ENV=production", "PORT=3000"}
+	if len(got) != len(want) {
+		t.Fatalf("setEnvValue = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("setEnvValue[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	// Appending when the key is absent.
+	if got := setEnvValue(nil, "PORT", "8080"); len(got) != 1 || got[0] != "PORT=8080" {
+		t.Errorf("setEnvValue(nil) = %v, want [PORT=8080]", got)
+	}
+}
+
 func TestChoosePublicPortKeepsStablePort(t *testing.T) {
 	// The application's previous public port is reused when it is still free,
 	// so the default access URL survives restarts and redeploys.

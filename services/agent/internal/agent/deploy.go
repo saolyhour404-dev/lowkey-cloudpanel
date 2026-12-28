@@ -785,6 +785,11 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 	}
 
 	env := envSlice(spec.Env)
+	// The container port mapping always targets spec.Port. A PORT variable
+	// supplied by the application (for example copied from the public URL) must
+	// never make the process listen on another port inside the container, which
+	// would leave the published default URL refusing connections.
+	env = setEnvValue(env, "PORT", strconv.Itoa(spec.Port))
 	// Stable env ordering helps Docker layer reuse.
 	sort.Strings(env)
 	volumes := make([]string, 0, len(spec.Volumes))
