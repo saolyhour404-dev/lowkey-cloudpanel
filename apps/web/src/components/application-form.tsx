@@ -806,7 +806,7 @@ export function ApplicationForm({
           <Field label="Replicas" htmlFor="replicas" error={errors.replicas?.message} required hint="Containers started behind the reverse proxy.">
             <Input id="replicas" type="number" min={1} max={20} {...register("replicas")} aria-invalid={!!errors.replicas} />
           </Field>
-          <Field label="Health check path" htmlFor="health_check_path" hint="HTTP path polled before traffic is switched.">
+          <Field label="Health check path" htmlFor="health_check_path" hint="HTTP path polled before traffic is switched. Leave / for bots or workers with no HTTP server — they become healthy once the process stays running for 20s.">
             <Input id="health_check_path" placeholder="/" {...register("health_check_path")} className="font-mono text-[12.5px]" />
           </Field>
           <Field label="CPU limit (cores)" htmlFor="cpu_limit" error={errors.cpu_limit?.message} required>

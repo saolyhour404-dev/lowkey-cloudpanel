@@ -292,6 +292,31 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 			wantContain: []string{"go build -ldflags=\"-s -w\" -o /out/app ./cmd/server", "COPY --from=build /out/app /app/app"},
 		},
 		{
+			name: "go web copies source assets and sets portal env",
+			files: map[string]string{
+				"go.mod":               "module example.com/web\n\ngo 1.24\n",
+				"main.go":              "package main\nfunc main() {}\n",
+				"templates/index.html": "<h1>hi</h1>\n",
+				"static/css/style.css": "body{}\n",
+			},
+			runtime: "go", framework: "",
+			wantContain: []string{
+				"FROM golang:1.24-bookworm AS build",
+				"COPY --from=build --chown=1000:1000 /src /app",
+				"ENV PORT=3000 HOST=0.0.0.0",
+				"CGO_ENABLED=0 GOOS=linux go build",
+			},
+		},
+		{
+			name: "go cgo project enables cgo",
+			files: map[string]string{
+				"go.mod":  "module example.com/sqlite\n\ngo 1.23\n\nrequire github.com/mattn/go-sqlite3 v1.14.22\n",
+				"main.go": "package main\nimport _ \"github.com/mattn/go-sqlite3\"\nfunc main() {}\n",
+			},
+			runtime: "go", framework: "",
+			wantContain: []string{"CGO_ENABLED=1 GOOS=linux go build"},
+		},
+		{
 			name: "dotnet publishes first csproj found in nested folders",
 			files: map[string]string{
 				"src/App/App.csproj": "<Project></Project>",

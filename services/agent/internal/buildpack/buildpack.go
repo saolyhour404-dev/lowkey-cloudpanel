@@ -1174,11 +1174,40 @@ func goBuildTarget(c *Context) string {
 	return "."
 }
 
+var cgoImportRe = regexp.MustCompile(`(?m)^\s*(?:import\s+)?"C"(?:\s*//.*)?\s*$`)
+
+// goNeedsCGO reports whether the project imports C or a cgo-only package, in
+// which case the build must keep cgo enabled and the golang image's gcc is used.
+func goNeedsCGO(c *Context) bool {
+	if strings.Contains(c.readHint("go.mod", 64<<10), "github.com/mattn/go-sqlite3") {
+		return true
+	}
+	checked := 0
+	for _, f := range c.Files {
+		if checked >= 300 {
+			break
+		}
+		lf := strings.ToLower(f)
+		if !strings.HasSuffix(lf, ".go") || strings.HasSuffix(lf, "_test.go") {
+			continue
+		}
+		checked++
+		if cgoImportRe.MatchString(c.readHint(f, 32<<10)) {
+			return true
+		}
+	}
+	return false
+}
+
 func goDockerfile(c *Context, port int) (string, error) {
 	ver := detectGoVersion(c)
+	cgo := "0"
+	if goNeedsCGO(c) {
+		cgo = "1"
+	}
 	build := c.BuildCommand
 	if build == "" {
-		build = fmt.Sprintf("CGO_ENABLED=0 GOOS=linux go build -ldflags=\"-s -w\" -o /out/app %s", goBuildTarget(c))
+		build = fmt.Sprintf("CGO_ENABLED=%s GOOS=linux go build -ldflags=\"-s -w\" -o /out/app %s", cgo, goBuildTarget(c))
 	}
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("FROM golang:%s-bookworm AS build\n", ver))
@@ -1186,12 +1215,18 @@ func goDockerfile(c *Context, port int) (string, error) {
 	b.WriteString("COPY . .\n")
 	b.WriteString("RUN go mod download || true\n")
 	b.WriteString("RUN " + build + "\n")
+	b.WriteString("RUN rm -rf /src/.git\n")
 	b.WriteString("\nFROM debian:bookworm-slim AS runtime\n")
 	b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*\n")
 	b.WriteString("WORKDIR /app\n")
-	b.WriteString(fmt.Sprintf("ENV PORT=%d\n", port))
+	b.WriteString(fmt.Sprintf("ENV PORT=%d HOST=0.0.0.0\n", port))
 	b.WriteString(extBlock(c, "runtime"))
+	// Keep the project's runtime assets (templates, static files, configs) next
+	// to the binary so Go web apps can serve them from relative paths, and the
+	// binary itself supports API servers, web apps and long-running bots.
+	b.WriteString("COPY --from=build --chown=1000:1000 /src /app\n")
 	b.WriteString("COPY --from=build /out/app /app/app\n")
+	b.WriteString("RUN chown 1000:1000 /app\n")
 	b.WriteString("EXPOSE " + fmt.Sprint(port) + "\n")
 	if c.StartCommand != "" {
 		b.WriteString(cmdLine(c.StartCommand) + "\n")

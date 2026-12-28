@@ -15,7 +15,7 @@ var RuntimeCatalog = []RuntimeInfo{
 	{Key: "bun", Label: "Bun", DefaultVersion: "1", Versions: []string{"1"}, DetectionFiles: []string{"bun.lockb", "bun.lock"}},
 	{Key: "python", Label: "Python (FastAPI, Flask, Django…)", DefaultVersion: "3.12", Versions: []string{"3.12", "3.11", "3.10"}, DetectionFiles: []string{"requirements.txt", "pyproject.toml", "Pipfile", "manage.py"}},
 	{Key: "php", Label: "PHP (Laravel, Symfony…)", DefaultVersion: "8.4", Versions: []string{"8.4", "8.5", "8.3", "8.2"}, DetectionFiles: []string{"composer.json", "artisan", "index.php"}},
-	{Key: "go", Label: "Go", DefaultVersion: "1.23", Versions: []string{"1.23", "1.22"}, DetectionFiles: []string{"go.mod"}},
+	{Key: "go", Label: "Go (APIs, web apps, bots.)", DefaultVersion: "1.26", Versions: []string{"1.27", "1.26", "1.25", "1.24", "1.23", "1.22"}, DetectionFiles: []string{"go.mod"}},
 	{Key: "rust", Label: "Rust", DefaultVersion: "1", Versions: []string{"1"}, DetectionFiles: []string{"Cargo.toml"}},
 	{Key: "java", Label: "Java (Maven / Gradle)", DefaultVersion: "21", Versions: []string{"21", "17"}, DetectionFiles: []string{"pom.xml", "build.gradle", "build.gradle.kts"}},
 	{Key: "ruby", Label: "Ruby", DefaultVersion: "3.3", Versions: []string{"3.3", "3.2"}, DetectionFiles: []string{"Gemfile", "config/application.rb"}},
