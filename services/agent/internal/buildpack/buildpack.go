@@ -1030,53 +1030,87 @@ func phpDockerfile(c *Context, port int) (string, error) {
 			startCmd = fmt.Sprintf("php -S 0.0.0.0:%d", port)
 		}
 	}
-	// --ignore-platform-reqs keeps the vendor stage independent of the composer
-	// image's PHP build/extensions; the real extensions are installed in the
-	// runtime stage below, which matches the app's own PHP version.
+	// --ignore-platform-reqs keeps the Composer install independent of the
+	// build stage's PHP build/extensions; the real extensions are installed in
+	// the runtime stage below, which matches the app's own PHP version.
 	composerInstall := "composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts --ignore-platform-reqs"
 	if c.InstallCommand != "" {
 		composerInstall = c.InstallCommand
 	}
 	hasComposer := c.hasFile("composer.json") || c.InstallCommand != ""
 
-	var b strings.Builder
-	// Optional frontend asset build for Laravel / PHP projects that ship a
-	// package.json with a build script (Vite, Mix, etc.).
+	// Frontend asset build (Vite, Mix, Tailwind). Laravel projects often need
+	// Composer's vendor/ directory during the asset build: Filament's Tailwind
+	// preset and CSS live in vendor/filament, Blade icon packages are imported
+	// from vendor, and Vite plugins (for example Wayfinder) shell out to
+	// `php artisan`. Composer, PHP and Node therefore run in the same build
+	// stage: PHP (the app's own version) is the base, Node/npm are copied from
+	// the official image.
 	pkg := readPackageJSON(c)
 	hasAssets := c.hasFile("package.json") && (pkg.script("build") != "" || c.BuildCommand != "")
-	if hasAssets {
+	needsBuildStage := hasComposer || hasAssets
+
+	var b strings.Builder
+	if needsBuildStage {
 		pm := nodePackageManager(c)
-		assetImage := "node:22-bookworm-slim"
-		if pm == "bun" {
-			assetImage = "oven/bun:1-slim"
+		if hasAssets {
+			b.WriteString("FROM node:22-bookworm-slim AS node\n")
+			if pm == "bun" {
+				b.WriteString("FROM oven/bun:1-slim AS bun\n")
+			}
 		}
-		assetInstall := nodeInstallRun(c, pm, "")
-		assetBuild := nodeDefaultBuild(c, pm, pkg, c.BuildCommand)
-		if assetBuild == "" && pkg.script("build") != "" {
-			assetBuild = nodeRunCmd(pm, "build")
+		b.WriteString(fmt.Sprintf("FROM php:%s-cli AS build\n", ver))
+		if hasComposer || hasAssets {
+			// Extensions commonly needed while running Composer and
+			// `php artisan` during the asset build. Placed before COPY so the
+			// compiled layer stays cached across deployments.
+			b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends libicu-dev libzip-dev unzip && docker-php-ext-install -j\"$(nproc)\" intl zip && rm -rf /var/lib/apt/lists/*\n")
 		}
-		b.WriteString("FROM " + assetImage + " AS assets\n")
+		if hasAssets {
+			b.WriteString("COPY --from=node /usr/local/bin/ /usr/local/bin/\n")
+			b.WriteString("COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/\n")
+			if pm == "bun" {
+				b.WriteString("COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun\n")
+			}
+		}
+		if hasComposer {
+			b.WriteString("COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n")
+		}
 		b.WriteString("WORKDIR /app\n")
-		b.WriteString("ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0\n")
+		// Big Laravel dependency trees regularly exceed PHP's default memory
+		// limit and big Vite/Tailwind builds need a predictable Node heap.
+		b.WriteString("ENV COMPOSER_MEMORY_LIMIT=-1 COMPOSER_ALLOW_SUPERUSER=1")
+		if hasAssets {
+			b.WriteString(" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 NODE_OPTIONS=--max-old-space-size=2048")
+		}
+		b.WriteString("\n")
 		b.WriteString("COPY . .\n")
-		b.WriteString(assetInstall + "\n")
-		if assetBuild != "" {
-			b.WriteString("RUN " + assetBuild + "\n")
+		if hasComposer {
+			// vendor/ must exist before the asset build below.
+			b.WriteString("RUN " + composerInstall + "\n")
+		}
+		if hasAssets {
+			assetInstall := nodeInstallRun(c, pm, "")
+			assetBuild := nodeDefaultBuild(c, pm, pkg, c.BuildCommand)
+			if assetBuild == "" && pkg.script("build") != "" {
+				assetBuild = nodeRunCmd(pm, "build")
+			}
+			b.WriteString(assetInstall + "\n")
+			if assetBuild != "" {
+				b.WriteString("RUN " + assetBuild + "\n")
+			}
+			// node_modules is only needed for the build itself.
+			b.WriteString("RUN rm -rf node_modules\n")
 		}
 		b.WriteString("\n")
 	}
 
-	if hasComposer {
-		b.WriteString("FROM composer:2 AS vendor\n")
-		b.WriteString("WORKDIR /app\n")
-		b.WriteString("COPY . .\n")
-		b.WriteString("RUN " + composerInstall + "\n")
-		b.WriteString("\n")
-	}
 	b.WriteString(fmt.Sprintf("FROM php:%s-cli AS runtime\n", ver))
-	b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends libzip-dev libonig-dev libxml2-dev libicu-dev libpq-dev unzip && docker-php-ext-install pdo_mysql pdo_pgsql mbstring bcmath zip intl exif pcntl && rm -rf /var/lib/apt/lists/*\n")
+	b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends libzip-dev libonig-dev libxml2-dev libicu-dev libpq-dev libpng-dev libjpeg62-turbo-dev libfreetype6-dev unzip && docker-php-ext-configure gd --with-jpeg --with-freetype && docker-php-ext-install -j\"$(nproc)\" pdo_mysql pdo_pgsql mbstring bcmath zip intl exif pcntl gd && rm -rf /var/lib/apt/lists/*\n")
 	b.WriteString("WORKDIR /app\n")
-	b.WriteString("ENV PORT=" + fmt.Sprint(port) + "\n")
+	// The PHP built-in server is single-process unless workers are requested;
+	// four workers keep a real application responsive for concurrent requests.
+	b.WriteString("ENV PORT=" + fmt.Sprint(port) + " PHP_CLI_SERVER_WORKERS=4 COMPOSER_MEMORY_LIMIT=-1 COMPOSER_ALLOW_SUPERUSER=1\n")
 	// Runtime extensions (skip composer, already copied below).
 	c2 := *c
 	c2.ExtensionKeys = nil
@@ -1088,12 +1122,12 @@ func phpDockerfile(c *Context, port int) (string, error) {
 	b.WriteString(extBlock(&c2, "runtime"))
 	if hasComposer {
 		b.WriteString("COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n")
-		b.WriteString("COPY --from=vendor --chown=1000:1000 /app /app\n")
+	}
+	if needsBuildStage {
+		// Includes Composer's vendor/ and the built public/ assets.
+		b.WriteString("COPY --from=build --chown=1000:1000 /app /app\n")
 	} else {
 		b.WriteString("COPY --chown=1000:1000 . /app\n")
-	}
-	if hasAssets {
-		b.WriteString("COPY --from=assets --chown=1000:1000 /app/public /app/public\n")
 	}
 	b.WriteString("RUN chown 1000:1000 /app\n")
 	if laravel {
@@ -1102,10 +1136,11 @@ func phpDockerfile(c *Context, port int) (string, error) {
 		// database the app may not have. Generate a key at build time when the
 		// project does not ship one and use file/sync defaults that work without
 		// a database; runtime env vars (panel) override these defaults.
-		b.WriteString("RUN mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && " +
+		b.WriteString("RUN mkdir -p storage/app/public storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && " +
 			"([ -f .env ] || cp .env.example .env 2>/dev/null || touch .env) && " +
 			"(grep -q '^APP_KEY=base64:' .env || php artisan key:generate --force --no-interaction) && " +
-			"(php artisan package:discover --ansi || true) && chown -R 1000:1000 storage bootstrap/cache\n")
+			"(php artisan package:discover --ansi || true) && " +
+			"(php artisan storage:link --no-interaction || true) && chown -R 1000:1000 storage bootstrap/cache\n")
 		b.WriteString("ENV SESSION_DRIVER=file CACHE_STORE=file QUEUE_CONNECTION=sync\n")
 	}
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))

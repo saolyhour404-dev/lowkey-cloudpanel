@@ -158,6 +158,7 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 		framework   string
 		publishDir  string
 		wantContain []string
+		wantAbsent  []string
 	}{
 		{
 			name: "vite static frontend builds and serves dist with nginx",
@@ -193,13 +194,23 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 			},
 			runtime: "php", framework: "Laravel", publishDir: "",
 			wantContain: []string{
-				"FROM node:22-bookworm-slim AS assets", "RUN npm run build", "COPY --from=assets --chown=1000:1000 /app/public /app/public",
-				"FROM composer:2 AS vendor", "composer install --no-dev", "--no-scripts", "--ignore-platform-reqs", "FROM php:8.4-cli AS runtime",
-				"php artisan key:generate", "php artisan package:discover", "chown -R 1000:1000 storage bootstrap/cache",
+				"FROM node:22-bookworm-slim AS node", "FROM php:8.4-cli AS build",
+				"COPY --from=node /usr/local/bin/ /usr/local/bin/", "COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/",
+				"COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+				"ENV COMPOSER_MEMORY_LIMIT=-1 COMPOSER_ALLOW_SUPERUSER=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 NODE_OPTIONS=--max-old-space-size=2048",
+				"RUN composer install --no-dev", "--no-scripts", "--ignore-platform-reqs",
+				"RUN npm run build", "RUN rm -rf node_modules",
+				"FROM php:8.4-cli AS runtime",
+				"docker-php-ext-configure gd --with-jpeg --with-freetype", "pdo_mysql pdo_pgsql mbstring bcmath zip intl exif pcntl gd",
+				"PHP_CLI_SERVER_WORKERS=4 COMPOSER_MEMORY_LIMIT=-1 COMPOSER_ALLOW_SUPERUSER=1",
+				"COPY --from=build --chown=1000:1000 /app /app",
+				"php artisan key:generate", "php artisan package:discover", "storage/app/public",
+				"php artisan storage:link --no-interaction", "chown -R 1000:1000 storage bootstrap/cache",
 				"RUN chown 1000:1000 /app", "ENV SESSION_DRIVER=file CACHE_STORE=file QUEUE_CONNECTION=sync",
 				"cd public && exec php -S 0.0.0.0:3000 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php",
 				"php artisan serve --host=0.0.0.0 --port=3000",
 			},
+			wantAbsent: []string{"AS assets", "AS vendor"},
 		},
 		{
 			name: "plain php app without composer.json skips composer stage",
@@ -208,15 +219,21 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 			},
 			runtime: "php", framework: "",
 			wantContain: []string{"FROM php:8.4-cli AS runtime", "COPY --chown=1000:1000 . /app", "php -S 0.0.0.0:3000", "EXPOSE 3000"},
+			wantAbsent:  []string{"AS build", "AS node", "COPY --from=build"},
 		},
 		{
-			name: "laravel without frontend assets skips assets stage",
+			name: "laravel without frontend assets skips the node assets stage",
 			files: map[string]string{
 				"artisan":       "#!/usr/bin/env php",
 				"composer.json": `{}`,
 			},
 			runtime: "php", framework: "Laravel",
-			wantContain: []string{"FROM composer:2 AS vendor", "FROM php:8.4-cli AS runtime", "php artisan serve"},
+			wantContain: []string{
+				"FROM php:8.4-cli AS build", "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+				"RUN composer install --no-dev", "FROM php:8.4-cli AS runtime",
+				"COPY --from=build --chown=1000:1000 /app /app", "php artisan serve",
+			},
+			wantAbsent: []string{"AS node", "npm run build"},
 		},
 		{
 			name: "python flask app starts with flask cli and ensures flask installed",
@@ -309,6 +326,11 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 			for _, want := range tc.wantContain {
 				if !strings.Contains(df, want) {
 					t.Errorf("generated Dockerfile missing %q:\n%s", want, df)
+				}
+			}
+			for _, absent := range tc.wantAbsent {
+				if strings.Contains(df, absent) {
+					t.Errorf("generated Dockerfile must not contain %q:\n%s", absent, df)
 				}
 			}
 		})
@@ -573,6 +595,58 @@ func TestFrameworkDetectionAndStartCommands(t *testing.T) {
 			t.Errorf("expected Nuxt output entry as start command:\n%s", df)
 		}
 	})
+}
+
+// Filament / Tailwind themes import files from Composer's vendor/ directory and
+// Vite plugins may call `php artisan`, so the asset build must run in a stage
+// that has both the Composer install and a PHP + Node toolchain.
+func TestLaravelAssetBuildSeesComposerVendor(t *testing.T) {
+	det, df, err := generateForFiles(t, map[string]string{
+		"artisan":               "#!/usr/bin/env php",
+		"composer.json":         `{"require":{"php":"^8.2","laravel/framework":"^11.0","filament/filament":"^3.3"}}`,
+		"public/index.php":      "<?php",
+		"package.json":          `{"scripts":{"build":"vite build"},"devDependencies":{"vite":"^5.4.0"}}`,
+		"vite.config.js":        "export default {};",
+		"tailwind.config.js":    "module.exports = { presets: [require('./vendor/filament/support/tailwind.config.preset')] };\n",
+		"resources/css/app.css": "@import \"../../../../vendor/filament/filament/resources/css/theme.css\";\n",
+	})
+	if err != nil {
+		t.Fatalf("GenerateDockerfile: %v", err)
+	}
+	if det.Runtime != "php" || det.Framework != "Laravel" {
+		t.Fatalf("detected %s / %s, want php / Laravel", det.Runtime, det.Framework)
+	}
+	if !strings.Contains(df, "FROM php:8.2-cli AS build") {
+		t.Errorf("assets build stage must use the app's PHP version (from composer.json):\n%s", df)
+	}
+	composerIdx := strings.Index(df, "RUN composer install --no-dev")
+	buildIdx := strings.Index(df, "RUN npm run build")
+	if composerIdx < 0 || buildIdx < 0 {
+		t.Fatalf("missing composer install or npm build step:\n%s", df)
+	}
+	if composerIdx > buildIdx {
+		t.Errorf("composer install must run before npm run build so vendor/ exists:\n%s", df)
+	}
+	if strings.Count(df, "COPY . .") != 1 {
+		t.Errorf("source should be copied once into the shared build stage:\n%s", df)
+	}
+	for _, want := range []string{
+		"COPY --from=node /usr/local/bin/ /usr/local/bin/",
+		"COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/",
+		"COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+		"COPY --from=build --chown=1000:1000 /app /app",
+		"docker-php-ext-install -j\"$(nproc)\" intl zip",
+		"COMPOSER_MEMORY_LIMIT=-1", "NODE_OPTIONS=--max-old-space-size=2048", "PHP_CLI_SERVER_WORKERS=4",
+	} {
+		if !strings.Contains(df, want) {
+			t.Errorf("generated Dockerfile missing %q:\n%s", want, df)
+		}
+	}
+	for _, absent := range []string{"AS assets", "AS vendor", "FROM node:22-bookworm-slim AS build"} {
+		if strings.Contains(df, absent) {
+			t.Errorf("generated Dockerfile must not contain %q:\n%s", absent, df)
+		}
+	}
 }
 
 func TestPythonDetectionAndInstallVariants(t *testing.T) {

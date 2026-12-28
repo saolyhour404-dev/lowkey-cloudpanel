@@ -404,6 +404,25 @@ def cases():
     add("php-plain", {
         "index.php": "<?php echo 'hello from php-plain';\n",
     })
+    # PHP app whose frontend build reads Composer's vendor/ directory (like
+    # Filament's Tailwind preset/theme CSS): the asset build must run in a stage
+    # where `composer install` has already populated vendor/.
+    add("php-vendor-assets", {
+        "composer.json": json.dumps({"require": {"php": "^8.2", "ralouphie/getallheaders": "^3.0"}}),
+        "package.json": json.dumps({"name": "php-vendor-assets", "private": True, "scripts": {"build": "node build.js"}}),
+        "build.js": (
+            "const fs = require('fs');\n"
+            "const vendorFile = 'vendor/ralouphie/getallheaders/composer.json';\n"
+            "if (!fs.existsSync(vendorFile)) { console.error('vendor/ is missing during the asset build'); process.exit(1); }\n"
+            "fs.mkdirSync('public/build', { recursive: true });\n"
+            "fs.writeFileSync('public/build/app.css', 'body { color: #111; }');\n"
+        ),
+        "public/index.php": (
+            "<?php\n"
+            "header('Content-Type: text/plain');\n"
+            "echo file_exists(__DIR__ . '/build/app.css') ? 'hello from php-vendor-assets' : 'missing built asset';\n"
+        ),
+    })
     add("php-laravel", expect="Laravel", source="git",
         repo_url="https://github.com/laravel/laravel", repo_branch="12.x", timeout=2400)
 
