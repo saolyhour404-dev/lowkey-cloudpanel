@@ -761,6 +761,9 @@ export interface ExtensionInfo {
   per_app: boolean;
   node_install: boolean;
   note?: string;
+  tools?: string[];
+  paths?: string[];
+  env?: Record<string, string>;
 }
 
 export interface TemplateInfo {

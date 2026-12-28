@@ -439,7 +439,7 @@ func (s *Server) handleListExtensions(c *gin.Context) {
 	for _, e := range ExtensionCatalog {
 		catalog = append(catalog, gin.H{
 			"key": e.Key, "name": e.Name, "category": e.Category, "description": e.Description, "per_app": e.PerApp,
-			"node_install": e.NodeInstall, "note": e.Note,
+			"node_install": e.NodeInstall, "note": e.Note, "tools": e.Tools, "paths": e.Paths, "env": e.RuntimeEnv,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"catalog": catalog, "installed": installed, "nodes": nodeList})

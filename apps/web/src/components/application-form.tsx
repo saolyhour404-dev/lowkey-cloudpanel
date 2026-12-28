@@ -23,6 +23,7 @@ import {
   cn,
 } from "@lowkey/ui";
 import type { Application, BuildMethod, Environment, ExtensionInfo, ProjectWithStats, Registry, RuntimeInfo, SourceType } from "@lowkey/types";
+import { ExtensionPaths } from "@/components/extension-paths";
 import { FormError } from "@/components/shared";
 import { ApiError, apiGet, qs } from "@/lib/api";
 
@@ -870,6 +871,7 @@ export function ApplicationForm({
                       <span className="min-w-0">
                         <span className="block text-[12.5px] font-medium">{e.name}</span>
                         <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">{e.description}</span>
+                        <ExtensionPaths ext={e} className="mt-1.5" />
                       </span>
                     </label>
                   );

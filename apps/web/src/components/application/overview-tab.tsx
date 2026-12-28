@@ -2,14 +2,16 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowUpRight, Boxes, CheckCircle2, Copy, Cpu, ExternalLink, FileArchive, GitBranch, Globe, HardDrive, Rocket, Server, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox, formatMB, timeAgo } from "@lowkey/ui";
 import { DeploymentsTable } from "@/components/deployments-table";
 import { CodeBlock } from "@/components/code-block";
+import { ExtensionPaths } from "@/components/extension-paths";
 import { InfoRow } from "@/components/shared";
-import { apiPost, apiUpload, errorMessage } from "@/lib/api";
+import { apiGet, apiPost, apiUpload, errorMessage } from "@/lib/api";
+import type { ExtensionInfo } from "@lowkey/types";
 import type { TabProps } from "@/lib/app-detail";
 
 function SourceUploadCard({ appId, onUploaded, canDeploy }: { appId: string; onUploaded: () => void; canDeploy: boolean }) {
@@ -81,6 +83,17 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
   const qc = useQueryClient();
   const isUpload = app.source_type === "upload" || app.source_type === "cli";
   const neverDeployed = !app.current_image && app.status !== "deploying";
+
+  const { data: catalog } = useQuery({
+    queryKey: ["templates"],
+    queryFn: () => apiGet<{ extensions: ExtensionInfo[] }>("/templates"),
+    staleTime: 10 * 60_000,
+  });
+  const extensionCatalog = React.useMemo(() => {
+    const map: Record<string, ExtensionInfo> = {};
+    for (const e of catalog?.extensions ?? []) map[e.key] = e;
+    return map;
+  }, [catalog?.extensions]);
 
   const deployMut = useMutation({
     mutationFn: () => apiPost<{ deployment: { id: string } }>(`/applications/${app.id}/deploy`),
@@ -157,10 +170,10 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
                   <span className="font-mono text-foreground/80">{app.default_url.replace(/^https?:\/\//, "").replace(/:\d+$/, "")}</span>
                   {app.public_port ? (
                     <>
-                      {" "}and random port <span className="font-mono text-foreground/80">{app.public_port}</span>
+                      {" "}on port <span className="font-mono text-foreground/80">{app.public_port}</span>
                     </>
                   ) : null}{" "}
-                  — reachable right after deploy. Add a custom domain for HTTPS.
+                  — stable across redeploys, restarts and rollbacks. Add a custom domain for HTTPS.
                 </div>
               </div>
             </div>
@@ -310,12 +323,20 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
               </div>
             ) : null}
             {(app.extensions ?? []).length > 0 ? (
-              <div className="flex flex-wrap gap-1.5 pt-3">
-                {app.extensions.map((e) => (
-                  <Badge key={e} variant="outline">
-                    {e}
-                  </Badge>
-                ))}
+              <div className="space-y-1.5 pt-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Extensions</div>
+                {app.extensions.map((e) => {
+                  const info = extensionCatalog[e];
+                  return (
+                    <div key={e} className="rounded-md border border-border/60 bg-background/40 px-2 py-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline">{e}</Badge>
+                        {info ? <span className="text-[12px] font-medium">{info.name}</span> : null}
+                      </div>
+                      {info ? <ExtensionPaths ext={info} className="mt-1" /> : null}
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </CardContent>

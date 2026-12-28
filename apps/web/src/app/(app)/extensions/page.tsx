@@ -32,6 +32,7 @@ import {
   timeAgo,
 } from "@lowkey/ui";
 import type { ExtensionInfo, NodeExtension } from "@lowkey/types";
+import { ExtensionPaths } from "@/components/extension-paths";
 import { ErrorState, LoadingState, PageHeader } from "@/components/shared";
 import { apiGet, apiPost, errorMessage } from "@/lib/api";
 
@@ -125,6 +126,7 @@ export default function ExtensionsPage() {
                         </div>
                       </div>
                       <p className="mt-3 flex-1 text-[12.5px] leading-relaxed text-muted-foreground">{e.description}</p>
+                      <ExtensionPaths ext={e} className="mt-2.5" />
                       {e.note ? (
                         <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-border/70 bg-background/40 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
                           <Info className="mt-0.5 size-3.5 shrink-0 text-primary" />

@@ -19,7 +19,7 @@ import (
 func (s *Server) handleListTemplates(c *gin.Context) {
 	exts := make([]gin.H, 0, len(ExtensionCatalog))
 	for _, e := range ExtensionCatalog {
-		exts = append(exts, gin.H{"key": e.Key, "name": e.Name, "category": e.Category, "description": e.Description, "per_app": e.PerApp, "node_install": e.NodeInstall, "note": e.Note})
+		exts = append(exts, gin.H{"key": e.Key, "name": e.Name, "category": e.Category, "description": e.Description, "per_app": e.PerApp, "node_install": e.NodeInstall, "note": e.Note, "tools": e.Tools, "paths": e.Paths, "env": e.RuntimeEnv})
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"templates": TemplateCatalog, "runtimes": RuntimeCatalog, "build_methods": BuildMethods, "extensions": exts,

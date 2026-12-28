@@ -31,7 +31,8 @@ import {
   formatUptime,
   timeAgo,
 } from "@lowkey/ui";
-import type { ContainerStat, RuntimeInfo, StorageVolume } from "@lowkey/types";
+import type { ContainerStat, ExtensionInfo, RuntimeInfo, StorageVolume } from "@lowkey/types";
+import { ExtensionPaths } from "@/components/extension-paths";
 import { LogViewer, type SnapshotLog } from "@/components/logs";
 import { TerminalSession } from "@/components/terminal";
 import { ConfirmDialog, EmptyState, InfoRow, RelativeTime, StatusBadge } from "@/components/shared";
@@ -41,7 +42,16 @@ import type { TabProps } from "@/lib/app-detail";
 // ------------------------------------------------------------------ Build & Runtime
 export function BuildTab({ detail, can, onEditConfig }: TabProps) {
   const { application: app } = detail;
-  const { data: catalog } = useQuery({ queryKey: ["templates"], queryFn: () => apiGet<{ runtimes: RuntimeInfo[] }>("/templates"), staleTime: 10 * 60_000 });
+  const { data: catalog } = useQuery({
+    queryKey: ["templates"],
+    queryFn: () => apiGet<{ runtimes: RuntimeInfo[]; extensions: ExtensionInfo[] }>("/templates"),
+    staleTime: 10 * 60_000,
+  });
+  const extensionCatalog = React.useMemo(() => {
+    const map: Record<string, ExtensionInfo> = {};
+    for (const e of catalog?.extensions ?? []) map[e.key] = e;
+    return map;
+  }, [catalog?.extensions]);
   const buildArgs = Object.entries(app.build_args ?? {});
   const isImage = app.source_type === "image";
 
@@ -157,12 +167,21 @@ export function BuildTab({ detail, can, onEditConfig }: TabProps) {
             {(app.extensions ?? []).length > 0 ? (
               <div className="mt-4 border-t border-border/60 pt-4">
                 <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Runtime extensions</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {app.extensions.map((e) => (
-                    <Badge key={e} variant="default">
-                      {e}
-                    </Badge>
-                  ))}
+                <div className="space-y-2">
+                  {app.extensions.map((e) => {
+                    const info = extensionCatalog[e];
+                    return (
+                      <div key={e} className="rounded-lg border border-border/60 bg-background/40 px-2.5 py-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge key={e} variant="default">
+                            {e}
+                          </Badge>
+                          {info ? <span className="text-[12px] font-medium">{info.name}</span> : null}
+                        </div>
+                        {info ? <ExtensionPaths ext={info} className="mt-1.5" /> : null}
+                      </div>
+                    );
+                  })}
                 </div>
                 <p className="mt-2 text-[11.5px] text-muted-foreground">Extensions are injected into the runtime stage of generated L0wkey buildpack images. Custom Dockerfiles and prebuilt images control their own packages.</p>
               </div>
