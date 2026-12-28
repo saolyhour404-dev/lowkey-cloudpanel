@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ func (a *Agent) caddyHTTP() *http.Client {
 // ensureCaddyContainer creates or starts the lowkey-caddy container (host network).
 // A mutex serialises concurrent callers (initial sync, proxy.apply, metrics loop).
 func (a *Agent) ensureCaddyContainer(ctx context.Context) error {
+	if _, _, ok := a.hostCaddyPaths(); ok {
+		return a.ensureHostCaddyReady(ctx)
+	}
 	a.caddyMu.Lock()
 	defer a.caddyMu.Unlock()
 	for _, d := range []string{a.caddyDir("data"), a.caddyDir("config"), a.caddyDir("certs")} {
@@ -185,6 +189,17 @@ func (a *Agent) waitCaddyAdmin(ctx context.Context, timeout time.Duration) error
 // caddyStatus reports the proxy container state and scanned certificates.
 func (a *Agent) caddyStatus(ctx context.Context) (*protocol.ProxyStatusResult, error) {
 	res := &protocol.ProxyStatusResult{}
+	if _, _, ok := a.hostCaddyPaths(); ok {
+		res.CaddyRunning = a.hostCaddyRunning(ctx)
+		if res.CaddyRunning {
+			res.CaddyVersion = a.hostCaddyVersion(ctx)
+			if res.CaddyVersion == "" {
+				res.CaddyVersion = "host"
+			}
+		}
+		res.Certificates = a.scanCaddyCertificates()
+		return res, nil
+	}
 	info, err := a.docker.InspectContainer(ctx, caddyContainerName)
 	if err == nil {
 		res.CaddyRunning = info.State.Running
@@ -200,6 +215,16 @@ func (a *Agent) rpcProxyStatus(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, _, ok := a.hostCaddyPaths(); ok {
+		version := res.CaddyVersion
+		if res.CaddyRunning && version == "" {
+			version = "caddy"
+		}
+		if !res.CaddyRunning {
+			version = ""
+		}
+		return map[string]any{"caddy_running": res.CaddyRunning, "caddy_version": version, "certificates": res.Certificates}, nil
+	}
 	version := ""
 	if res.CaddyRunning {
 		if req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, caddyAdmin+"/config/", nil); rerr == nil {
@@ -214,44 +239,58 @@ func (a *Agent) rpcProxyStatus(ctx context.Context) (any, error) {
 
 // scanCaddyCertificates reads certificate files stored by Caddy under the data directory.
 func (a *Agent) scanCaddyCertificates() []protocol.ScannedCert {
-	root := a.caddyDir("data", "certificates")
+	roots := []string{a.caddyDir("data", "certificates")}
+	if u, err := user.Lookup("caddy"); err == nil && u.HomeDir != "" {
+		roots = append(roots, filepath.Join(u.HomeDir, ".local", "share", "caddy", "certificates"))
+	}
+	roots = append(roots, "/var/lib/caddy/.local/share/caddy/certificates")
 	var out []protocol.ScannedCert
 	seen := map[string]bool{}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d == nil || d.IsDir() {
+	scannedRoot := map[string]bool{}
+	scan := func(root string) error {
+		if scannedRoot[root] {
 			return nil
 		}
-		if !strings.HasSuffix(d.Name(), ".crt") || strings.HasSuffix(d.Name(), ".key") {
-			return nil
-		}
-		b, rerr := os.ReadFile(path)
-		if rerr != nil || len(b) > 1<<20 {
-			return nil
-		}
-		block, _ := pem.Decode(b)
-		if block == nil {
-			return nil
-		}
-		cert, perr := x509.ParseCertificate(block.Bytes)
-		if perr != nil || cert.NotAfter.Before(time.Now().AddDate(-1, 0, 0)) {
-			return nil
-		}
-		names := append([]string{}, cert.DNSNames...)
-		if len(names) == 0 && cert.Subject.CommonName != "" {
-			names = append(names, cert.Subject.CommonName)
-		}
-		for _, name := range names {
-			name = strings.ToLower(strings.TrimPrefix(name, "*."))
-			key := name + "|" + cert.NotAfter.String()
-			if seen[key] || name == "" {
-				continue
+		scannedRoot[root] = true
+		return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
 			}
-			seen[key] = true
-			out = append(out, protocol.ScannedCert{Domain: strings.ToLower(strings.TrimPrefix(firstDNSName(cert), "*.")), Issuer: cert.Issuer.CommonName, NotBefore: cert.NotBefore, NotAfter: cert.NotAfter})
-			break
-		}
-		return nil
-	})
+			if !strings.HasSuffix(d.Name(), ".crt") || strings.HasSuffix(d.Name(), ".key") {
+				return nil
+			}
+			b, rerr := os.ReadFile(path)
+			if rerr != nil || len(b) > 1<<20 {
+				return nil
+			}
+			block, _ := pem.Decode(b)
+			if block == nil {
+				return nil
+			}
+			cert, perr := x509.ParseCertificate(block.Bytes)
+			if perr != nil || cert.NotAfter.Before(time.Now().AddDate(-1, 0, 0)) {
+				return nil
+			}
+			names := append([]string{}, cert.DNSNames...)
+			if len(names) == 0 && cert.Subject.CommonName != "" {
+				names = append(names, cert.Subject.CommonName)
+			}
+			for _, name := range names {
+				name = strings.ToLower(strings.TrimPrefix(name, "*."))
+				key := name + "|" + cert.NotAfter.String()
+				if seen[key] || name == "" {
+					continue
+				}
+				seen[key] = true
+				out = append(out, protocol.ScannedCert{Domain: strings.ToLower(strings.TrimPrefix(firstDNSName(cert), "*.")), Issuer: cert.Issuer.CommonName, NotBefore: cert.NotBefore, NotAfter: cert.NotAfter})
+				break
+			}
+			return nil
+		})
+	}
+	for _, root := range roots {
+		_ = scan(root)
+	}
 	return out
 }
 
@@ -434,6 +473,9 @@ func (a *Agent) rpcProxyApply(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	if len(req.Routes) > 2000 || len(req.Certificates) > 500 {
 		return nil, errors.New("proxy configuration is too large")
+	}
+	if _, _, ok := a.hostCaddyPaths(); ok {
+		return a.applyHostCaddy(ctx, &req)
 	}
 	if err := a.ensureCaddyContainer(ctx); err != nil {
 		return nil, err

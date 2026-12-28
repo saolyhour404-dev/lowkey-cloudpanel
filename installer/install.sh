@@ -630,6 +630,13 @@ EOF
 configure_caddy() {
   step "Configuring Caddy"
   install -d -m 0755 /etc/caddy
+  # The node agent manages application domain routes in this imported file
+  # (including on a single-host install where the panel Caddy owns ports 80/443).
+  local apps_file="/etc/caddy/lowkey-apps.caddy"
+  if [ ! -f "$apps_file" ]; then
+    printf '# Managed by L0wkey Cloudpanel. Application domain routes are written here by the node agent.\n' > "$apps_file"
+    chmod 0644 "$apps_file"
+  fi
   local site
   if [ -n "$DOMAIN" ] && [ "$HTTP_ONLY" != "1" ]; then site="$DOMAIN"; else site=":80"; fi
   {
@@ -665,6 +672,7 @@ ${site} {
 }
 EOF
   } > /etc/caddy/Caddyfile
+  printf '\nimport %s\n' "$apps_file" >> /etc/caddy/Caddyfile
   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || die "Generated Caddyfile failed validation (/etc/caddy/Caddyfile)."
   systemctl enable caddy >/dev/null 2>&1 || true
   ok "Caddyfile written for ${site} (/etc/caddy/Caddyfile)"

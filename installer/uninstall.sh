@@ -63,6 +63,8 @@ ok "Releases, current symlink and CLI removed"
 if grep -q 'reverse_proxy 127.0.0.1:8080' /etc/caddy/Caddyfile 2>/dev/null; then
   cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.lowkey-removed-$(date -u +%Y%m%d%H%M%S)" 2>/dev/null || true
   printf '# L0wkey Cloudpanel was uninstalled. Site configuration removed.\n' > /etc/caddy/Caddyfile
+  rm -f /etc/caddy/lowkey-apps.caddy
+  rm -rf /etc/caddy/lowkey-apps-certs
   systemctl reload caddy >/dev/null 2>&1 || systemctl restart caddy >/dev/null 2>&1 || true
   ok "Caddy site configuration removed (previous file kept as backup in /etc/caddy/)"
 fi

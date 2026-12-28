@@ -89,6 +89,10 @@ if "$INSTALL_DIR/current/bin/lowkey-api" migrate; then ok "Schema is up to date"
 
 log "Checking Caddy"
 if command -v caddy >/dev/null 2>&1 && [ -f /etc/caddy/Caddyfile ]; then
+  if grep -q 'import /etc/caddy/lowkey-apps.caddy' /etc/caddy/Caddyfile && [ ! -f /etc/caddy/lowkey-apps.caddy ]; then
+    printf '# Managed by L0wkey Cloudpanel. Application domain routes are written here by the node agent.\n' > /etc/caddy/lowkey-apps.caddy
+    chmod 0644 /etc/caddy/lowkey-apps.caddy
+  fi
   if caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
     ok "Caddyfile is valid"
   else

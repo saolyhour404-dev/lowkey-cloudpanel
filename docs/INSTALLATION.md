@@ -167,11 +167,15 @@ The node installer (`installer/install-node.sh`, served as `/node.sh`):
    node appears **Online** in the dashboard.
 10. The agent pulls and starts the `lowkey-caddy` reverse-proxy container on first use. Its
     admin API uses the dedicated loopback port `127.0.0.1:20219` (not Caddy's default 2019)
-    and it is not started when TCP ports 80/443 are already in use on the host. You can
-    therefore enroll the control-plane VPS itself as a worker for default
-    `http://<ip>:<port>` deployments, but domain proxying needs a worker node whose ports
-    80/443 are free. The installer also leaves an existing shared `/opt/lowkey` data root
-    at its original permissions so the control-plane services keep working.
+    and it is not started when TCP ports 80/443 are already in use on the host. When the
+    agent runs on the control-plane VPS itself (single-host), the panel's system Caddy owns
+    those ports, so the agent instead writes application domain routes to
+    `/etc/caddy/lowkey-apps.caddy` (imported by `/etc/caddy/Caddyfile`; added by
+    `install.sh` and appended automatically for existing installs) and reloads Caddy.
+    Default `http://<ip>:<port>` deployments and custom domains (automatic HTTPS or HTTP
+    behind Cloudflare) both work on the same host. The installer also leaves an existing
+    shared `/opt/lowkey` data root at its original permissions so the control-plane services
+    keep working.
 
 The node install command and the `gateway_url` written to the agent's config are derived from the
 web domain you use to open the panel (auto-detected from the request host, with `LOWKEY_PUBLIC_URL`

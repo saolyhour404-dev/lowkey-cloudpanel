@@ -221,11 +221,14 @@ Manual node selection (`node_id` on the application) bypasses the scheduler.
   admin API bound to the dedicated loopback port `127.0.0.1:20219` - never Caddy's default
   2019, which a host-level Caddy may own). The control plane renders the full Caddy JSON
   config per node from `domains`, `proxy_configs` and certificate records and pushes it
-  via the agent. When TCP ports 80/443 are already bound by another service on the host
-  (for example the control plane's own system Caddy on a single-host install), the agent
-  does not start `lowkey-caddy`: deployments still succeed and the default
-  `http://<node ip>:<port>` access URL works, while domain proxying requires a worker node
-  with ports 80/443 free.
+  via the agent. When TCP ports 80/443 are already bound by the control plane's own system
+  Caddy on a single-host install, the agent does not start `lowkey-caddy`: it renders the
+  domain routes into `/etc/caddy/lowkey-apps.caddy`, imported by `/etc/caddy/Caddyfile`
+  (written by the installer and appended automatically for existing installs), and reloads
+  the host Caddy (a rejected config restores the previous routes). Automatic-TLS domains get
+  explicit HTTP and HTTPS site blocks so they work both behind a TLS-terminating proxy such
+  as Cloudflare and with direct Caddy ACME certificates. Separate worker nodes with ports
+  80/443 free keep using the dedicated `lowkey-caddy` container with JSON config loads.
 - **Application upstreams**: every replica publishes on `127.0.0.1:<allocated_port>`;
   Caddy load-balances across replica ports. The first replica of each application additionally
   binds the app container port to `0.0.0.0:<public_port>`; the control plane records

@@ -24,6 +24,8 @@ type Config struct {
 	CaddyImage       string `json:"caddy_image,omitempty"`
 	MetricsInterval  int    `json:"metrics_interval_seconds,omitempty"`
 	DeployScriptUser string `json:"deploy_user,omitempty"`
+	HostCaddyfile    string `json:"host_caddyfile,omitempty"`
+	HostCaddyImport  string `json:"host_caddy_import,omitempty"`
 }
 
 // Defaults fills unset fields with safe defaults.
