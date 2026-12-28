@@ -194,8 +194,11 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 			runtime: "php", framework: "Laravel", publishDir: "",
 			wantContain: []string{
 				"FROM node:22-bookworm-slim AS assets", "RUN npm run build", "COPY --from=assets --chown=1000:1000 /app/public /app/public",
-				"FROM composer:2 AS vendor", "composer install --no-dev", "--no-scripts", "FROM php:8.4-cli AS runtime",
-				"php artisan package:discover", "chown -R 1000:1000 storage bootstrap/cache", "php artisan serve --host=0.0.0.0 --port=3000",
+				"FROM composer:2 AS vendor", "composer install --no-dev", "--no-scripts", "--ignore-platform-reqs", "FROM php:8.4-cli AS runtime",
+				"php artisan key:generate", "php artisan package:discover", "chown -R 1000:1000 storage bootstrap/cache",
+				"RUN chown 1000:1000 /app", "ENV SESSION_DRIVER=file CACHE_STORE=file QUEUE_CONNECTION=sync",
+				"cd public && exec php -S 0.0.0.0:3000 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php",
+				"php artisan serve --host=0.0.0.0 --port=3000",
 			},
 		},
 		{
@@ -222,7 +225,7 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 				"app.py":           "from flask import Flask\napp = Flask(__name__)\n",
 			},
 			runtime: "python", framework: "Flask",
-			wantContain: []string{"FROM python:3.12-slim AS build", "pip install --no-cache-dir -r requirements.txt", "import flask", "flask --app app run --host=0.0.0.0 --port=3000"},
+			wantContain: []string{"FROM python:3.12-slim AS build", "pip install --no-cache-dir -r requirements.txt", "import flask", "flask --app app:app run --host=0.0.0.0 --port=3000", "RUN chown 1000:1000 /app"},
 		},
 		{
 			name: "python fastapi in src uses app-dir and auto-installs framework",
@@ -453,6 +456,287 @@ func TestGenerateDockerfileForRuntimes(t *testing.T) {
 	}
 }
 
+func listFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, rerr := filepath.Rel(dir, p)
+		if rerr != nil {
+			return rerr
+		}
+		out = append(out, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	return out
+}
+
+func generateForFiles(t *testing.T, files map[string]string) (Detection, string, error) {
+	t.Helper()
+	dir := writeFiles(t, files)
+	ctx := &Context{Dir: dir, Files: listFiles(t, dir), Port: 3000}
+	det := Detect(ctx)
+	df, err := GenerateDockerfile(ctx)
+	return det, df, err
+}
+
+func TestFrameworkDetectionAndStartCommands(t *testing.T) {
+	t.Run("sveltekit adapter-node is a Node server started with node build", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"package.json":            `{"name":"sk","devDependencies":{"@sveltejs/kit":"^2.15.0","@sveltejs/adapter-node":"^5.2.0","vite":"^6.0.0"}}`,
+			"svelte.config.js":        "import adapter from '@sveltejs/adapter-node';\nexport default { kit: { adapter: adapter() } };\n",
+			"vite.config.js":          "export default {};\n",
+			"src/routes/+page.svelte": "<h1>hi</h1>",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Runtime != "node" || det.Framework != "SvelteKit" {
+			t.Fatalf("detected %s / %s, want node / SvelteKit", det.Runtime, det.Framework)
+		}
+		if !strings.Contains(df, `CMD ["sh", "-c", "exec node build"]`) {
+			t.Errorf("expected `node build` start command, got:\n%s", df)
+		}
+		if strings.Contains(df, "nginx") {
+			t.Errorf("adapter-node app must not be served by nginx:\n%s", df)
+		}
+	})
+
+	t.Run("sveltekit adapter-static is a static site", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"package.json":            `{"name":"sk","devDependencies":{"@sveltejs/kit":"^2.15.0","@sveltejs/adapter-static":"^3.0.0","vite":"^6.0.0"}}`,
+			"svelte.config.js":        "import adapter from '@sveltejs/adapter-static';\nexport default { kit: { adapter: adapter() } };\n",
+			"vite.config.js":          "export default {};\n",
+			"src/routes/+page.svelte": "<h1>hi</h1>",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Runtime != "static" || det.Framework != "SvelteKit" || det.PublishDirectory != "build" {
+			t.Fatalf("detected %s / %s / %s, want static / SvelteKit / build", det.Runtime, det.Framework, det.PublishDirectory)
+		}
+		if !strings.Contains(df, "FROM nginxinc/nginx-unprivileged:1-alpine AS runtime") {
+			t.Errorf("static SvelteKit must use nginx:\n%s", df)
+		}
+	})
+
+	t.Run("next.js static export is served by nginx from out/", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"package.json":    `{"name":"nx","dependencies":{"next":"15.1.6","react":"19.0.0","react-dom":"19.0.0"},"scripts":{"build":"next build","start":"next start"}}`,
+			"next.config.mjs": "const nextConfig = {\n  output: 'export',\n  images: { unoptimized: true },\n};\nexport default nextConfig;\n",
+			"app/page.js":     "export default function Home() { return <h1>hi</h1>; }\n",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Runtime != "static" || det.Framework != "Next.js" || det.PublishDirectory != "out" {
+			t.Fatalf("detected %s / %s / %s, want static / Next.js / out", det.Runtime, det.Framework, det.PublishDirectory)
+		}
+		if !strings.Contains(df, "FROM nginxinc/nginx-unprivileged:1-alpine AS runtime") || strings.Contains(df, "next start") {
+			t.Errorf("static export should be built with next build and served by nginx:\n%s", df)
+		}
+	})
+
+	t.Run("next.js server build stays a Node app; commented export is ignored", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"package.json":    `{"name":"nx","dependencies":{"next":"15.1.6"},"scripts":{"build":"next build","start":"next start"}}`,
+			"next.config.mjs": "const nextConfig = {\n  // output: 'export',\n};\nexport default nextConfig;\n",
+			"app/page.js":     "export default function Home() { return <h1>hi</h1>; }\n",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Runtime != "node" || det.Framework != "Next.js" {
+			t.Fatalf("detected %s / %s, want node / Next.js", det.Runtime, det.Framework)
+		}
+		if !strings.Contains(df, "npm run start") {
+			t.Errorf("expected npm run start command:\n%s", df)
+		}
+	})
+
+	t.Run("nuxt without start script runs the built server entry", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"package.json": `{"name":"nuxt-app","dependencies":{"nuxt":"^3.15.0"},"scripts":{"build":"nuxt build","dev":"nuxt dev"}}`,
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Runtime != "node" || det.Framework != "Nuxt" {
+			t.Fatalf("detected %s / %s, want node / Nuxt", det.Runtime, det.Framework)
+		}
+		if !strings.Contains(df, "exec node .output/server/index.mjs") {
+			t.Errorf("expected Nuxt output entry as start command:\n%s", df)
+		}
+	})
+}
+
+func TestPythonDetectionAndInstallVariants(t *testing.T) {
+	t.Run("fastapi app object with a custom variable name in a subdirectory", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"requirements.txt": "fastapi\nuvicorn\n",
+			"app/__init__.py":  "",
+			"app/main.py":      "from fastapi import FastAPI\napi = FastAPI(title='x')\n@api.get('/')\ndef root():\n    return {}\n",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Framework != "FastAPI" {
+			t.Fatalf("framework = %q, want FastAPI", det.Framework)
+		}
+		if !strings.Contains(df, "uvicorn main:api --host 0.0.0.0 --port 3000 --app-dir app") {
+			t.Errorf("expected custom FastAPI variable in start command:\n%s", df)
+		}
+	})
+
+	t.Run("flask application factory in a subdirectory", func(t *testing.T) {
+		det, df, err := generateForFiles(t, map[string]string{
+			"requirements.txt": "flask\n",
+			"app/__init__.py":  "",
+			"app/main.py":      "from flask import Flask\ndef create_app():\n    return Flask(__name__)\n",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if det.Framework != "Flask" {
+			t.Fatalf("framework = %q, want Flask", det.Framework)
+		}
+		if !strings.Contains(df, "flask --app app.main:create_app run --host=0.0.0.0 --port=3000") {
+			t.Errorf("expected flask factory reference in start command:\n%s", df)
+		}
+	})
+
+	t.Run("pipenv installs into the copied virtualenv and tolerates a missing lockfile", func(t *testing.T) {
+		_, df, err := generateForFiles(t, map[string]string{
+			"Pipfile": "[[source]]\nurl = \"https://pypi.org/simple\"\n[packages]\nflask = \"*\"\n",
+			"app.py":  "from flask import Flask\napp = Flask(__name__)\n",
+		})
+		if err != nil {
+			t.Fatalf("GenerateDockerfile: %v", err)
+		}
+		if !strings.Contains(df, "if [ -f Pipfile.lock ]; then pipenv install --deploy --system; else pipenv install --system --skip-lock; fi") {
+			t.Errorf("pipenv install step should handle missing Pipfile.lock:\n%s", df)
+		}
+	})
+}
+
+func TestRubyStartCommandPrefersConfigRu(t *testing.T) {
+	det, df, err := generateForFiles(t, map[string]string{
+		"Gemfile":   "source 'https://rubygems.org'\ngem 'sinatra'\n",
+		"app.rb":    "require 'sinatra/base'\nclass App < Sinatra::Base\nend\n",
+		"config.ru": "require_relative 'app'\nrun App\n",
+	})
+	if err != nil {
+		t.Fatalf("GenerateDockerfile: %v", err)
+	}
+	if det.Runtime != "ruby" {
+		t.Fatalf("runtime = %q, want ruby", det.Runtime)
+	}
+	if !strings.Contains(df, `CMD ["sh", "-c", "exec bundle exec rackup -o 0.0.0.0 -p 3000"]`) {
+		t.Errorf("expected rackup via config.ru, got:\n%s", df)
+	}
+	if strings.Contains(df, "exec bundle exec ruby app.rb") {
+		t.Errorf("app.rb must not be started when config.ru is present:\n%s", df)
+	}
+	// Without config.ru the plain app.rb entrypoint is still used.
+	_, df2, err := generateForFiles(t, map[string]string{
+		"Gemfile": "source 'https://rubygems.org'\ngem 'sinatra'\n",
+		"app.rb":  "require 'sinatra'\nget('/') { 'hi' }\n",
+	})
+	if err != nil {
+		t.Fatalf("GenerateDockerfile: %v", err)
+	}
+	if !strings.Contains(df2, "exec bundle exec ruby app.rb") {
+		t.Errorf("expected ruby app.rb start command:\n%s", df2)
+	}
+}
+
+func TestVersionInferenceFromProjectFiles(t *testing.T) {
+	cases := []struct {
+		name     string
+		files    map[string]string
+		contains string
+		absent   string
+	}{
+		{
+			name:     "node .nvmrc",
+			files:    map[string]string{".nvmrc": "20\n", "package.json": `{"name":"n","main":"server.js"}`, "server.js": ""},
+			contains: "FROM node:20-bookworm-slim AS build",
+		},
+		{
+			name:     "node engines",
+			files:    map[string]string{"package.json": `{"name":"n","main":"server.js","engines":{"node":">=20.9.0"}}`, "server.js": ""},
+			contains: "FROM node:20-bookworm-slim AS build",
+		},
+		{
+			name:     "python .python-version",
+			files:    map[string]string{".python-version": "3.11.9\n", "requirements.txt": "flask\n", "app.py": "app = Flask(__name__)\n"},
+			contains: "FROM python:3.11-slim AS build",
+		},
+		{
+			name:     "python requires-python",
+			files:    map[string]string{"pyproject.toml": "[project]\nname='x'\nrequires-python = \">=3.11\"\n", "app.py": "print('x')\n"},
+			contains: "FROM python:3.11-slim AS build",
+		},
+		{
+			name:     "go directive",
+			files:    map[string]string{"go.mod": "module example.com/x\n\ngo 1.24.2\n", "main.go": "package main\nfunc main(){}\n"},
+			contains: "FROM golang:1.24-bookworm AS build",
+		},
+		{
+			name:     "dotnet target framework",
+			files:    map[string]string{"App.csproj": "<Project><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>", "Program.cs": ""},
+			contains: "FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build",
+		},
+		{
+			name:     "ruby version file",
+			files:    map[string]string{".ruby-version": "3.2.3\n", "Gemfile": "source 'https://rubygems.org'\n", "config.ru": "run proc {}\n"},
+			contains: "FROM ruby:3.2-slim AS build",
+		},
+		{
+			name:     "composer php requirement",
+			files:    map[string]string{"composer.json": `{"require":{"php":"^8.2"}}`, "index.php": "<?php"},
+			contains: "FROM php:8.2-cli AS runtime",
+		},
+		{
+			name:     "pom java version",
+			files:    map[string]string{"pom.xml": "<project><properties><java.version>17</java.version></properties></project>"},
+			contains: "FROM maven:3-eclipse-temurin-17 AS build",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			det, df, err := generateForFiles(t, tc.files)
+			if err != nil {
+				t.Fatalf("GenerateDockerfile: %v", err)
+			}
+			if det.Runtime == "unknown" {
+				t.Fatalf("runtime not detected (%s)", det.Reason)
+			}
+			if !strings.Contains(df, tc.contains) {
+				t.Errorf("generated Dockerfile missing %q:\n%s", tc.contains, df)
+			}
+			if tc.absent != "" && strings.Contains(df, tc.absent) {
+				t.Errorf("generated Dockerfile must not contain %q:\n%s", tc.absent, df)
+			}
+		})
+	}
+	// An explicit runtime version always wins over inferred metadata.
+	dir := writeFiles(t, map[string]string{".nvmrc": "20\n", "package.json": `{"name":"n","main":"server.js"}`, "server.js": ""})
+	ctx := &Context{Dir: dir, Files: listFiles(t, dir), Port: 3000, Version: "22"}
+	df, err := GenerateDockerfile(ctx)
+	if err != nil {
+		t.Fatalf("GenerateDockerfile: %v", err)
+	}
+	if !strings.Contains(df, "FROM node:22-bookworm-slim AS build") {
+		t.Errorf("explicit runtime version did not win over .nvmrc:\n%s", df)
+	}
+}
+
 func TestGenerateDockerfileErrors(t *testing.T) {
 	// Unknown runtime cannot be built.
 	ctx := &Context{Dir: t.TempDir(), Files: []string{"README.md"}}
@@ -486,11 +770,15 @@ func TestVersionAndCommandHardening(t *testing.T) {
 	// Start commands containing shell metacharacters are emitted in shell form
 	// with the command JSON-escaped, so Docker passes it to /bin/sh -c intact.
 	line := cmdLine("node server.js --flag 'a b'")
-	if !strings.HasPrefix(line, "CMD \"") || !strings.Contains(line, "a b") {
-		t.Errorf("cmdLine did not quote a command containing shell metacharacters: %s", line)
+	if !strings.HasPrefix(line, "CMD [\"sh\", \"-c\", ") || !strings.Contains(line, `--flag 'a b'`) {
+		t.Errorf("cmdLine must use exec-form sh -c for commands with shell metacharacters: %s", line)
 	}
-	if strings.Count(line, "\"")%2 != 0 {
-		t.Errorf("cmdLine produced unbalanced quotes: %s", line)
+	if strings.HasPrefix(line, "CMD \"") {
+		t.Errorf("cmdLine must not emit shell-form CMD with surrounding quotes: %s", line)
+	}
+	compound := cmdLine("if [ -f app.php ]; then exec php app.php; else exec php index.php; fi")
+	if !strings.HasPrefix(compound, "CMD [\"sh\", \"-c\", ") || !strings.Contains(compound, "then exec php app.php") {
+		t.Errorf("cmdLine broke a compound shell command: %s", compound)
 	}
 	simple := cmdLine("node server.js")
 	if simple != "CMD [\"sh\", \"-c\", \"exec node server.js\"]" {

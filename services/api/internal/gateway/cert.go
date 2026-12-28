@@ -36,6 +36,38 @@ func (g *Gateway) currentCertificate(*tls.ClientHelloInfo) (*tls.Certificate, er
 	return &cert, nil
 }
 
+// gatewayCertNames computes the DNS names and IP addresses the gateway's TLS
+// certificate must cover. GatewayHost may itself be an IP literal (IP-only
+// installs without a domain such as http://203.0.113.10), in which case it
+// belongs in the IP SANs - a certificate that only carries DNS:localhost can
+// never be verified by agents dialling wss://<ip>:8443.
+func gatewayCertNames(host string, configuredIPs []string) (dnsNames []string, ips []string) {
+	dnsSet := map[string]bool{"localhost": true}
+	ipSet := map[string]bool{}
+	for _, raw := range configuredIPs {
+		if ip := net.ParseIP(strings.TrimSpace(raw)); ip != nil {
+			ipSet[ip.String()] = true
+		}
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host != "" {
+		if ip := net.ParseIP(host); ip != nil {
+			ipSet[ip.String()] = true
+		} else if validGatewayHostname(host) {
+			dnsSet[host] = true
+		}
+	}
+	for name := range dnsSet {
+		dnsNames = append(dnsNames, name)
+	}
+	for addr := range ipSet {
+		ips = append(ips, addr)
+	}
+	sort.Strings(dnsNames)
+	sort.Strings(ips)
+	return dnsNames, ips
+}
+
 // EnsureHost makes sure the gateway's TLS certificate covers host (a DNS name
 // or IP literal), re-issuing it when necessary while preserving every name and
 // address that was already covered. It lets agents be pointed at the current

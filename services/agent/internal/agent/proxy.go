@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +23,14 @@ import (
 	"github.com/lowkey-cloudpanel/lowkey/services/agent/internal/dockerapi"
 )
 
-const caddyAdmin = "http://127.0.0.1:2019"
+// caddyAdminAddr is deliberately not Caddy's default 127.0.0.1:2019: a host
+// may already run a system Caddy (for example the control plane's own reverse
+// proxy on a single-host install). The worker's lowkey-caddy container must
+// never talk to - or overwrite the configuration of - that unrelated instance.
+const (
+	caddyAdminAddr = "127.0.0.1:20219"
+	caddyAdmin     = "http://" + caddyAdminAddr
+)
 
 func (a *Agent) caddyDir(parts ...string) string {
 	p := append([]string{a.cfg.DataDir, "caddy"}, parts...)
@@ -43,21 +51,32 @@ func (a *Agent) ensureCaddyContainer(ctx context.Context) error {
 			return err
 		}
 	}
-	caddyfile := "{\n\tadmin 127.0.0.1:2019\n\tpersist_config off\n}\n"
+	caddyfile := "{\n\tadmin " + caddyAdminAddr + "\n\tpersist_config off\n}\n"
 	if err := os.WriteFile(a.caddyDir("Caddyfile"), []byte(caddyfile), 0o644); err != nil {
 		return err
 	}
 	if info, err := a.docker.InspectContainer(ctx, caddyContainerName); err == nil {
 		if info.State.Running {
-			return a.waitCaddyAdmin(ctx, 15*time.Second)
-		}
-		if info.State.Status == "exited" || info.State.Status == "created" {
-			if err := a.docker.StartContainer(ctx, caddyContainerName); err == nil && a.waitCaddyAdmin(ctx, 15*time.Second) == nil {
+			if werr := a.waitCaddyAdmin(ctx, 15*time.Second); werr == nil {
 				return nil
 			}
+		} else if info.State.Status == "exited" || info.State.Status == "created" {
+			if port, free := caddyHostPortsAvailable(); !free {
+				a.removeCaddyContainer()
+				return caddyPortsBusyError(port)
+			}
+			if serr := a.docker.StartContainer(ctx, caddyContainerName); serr == nil {
+				if werr := a.waitCaddyAdmin(ctx, 15*time.Second); werr == nil {
+					return nil
+				}
+			}
 		}
-		// Stale or unhealthy: recreate it.
-		_ = a.docker.RemoveContainer(ctx, caddyContainerName, true, false)
+		// Stale, unhealthy or unable to bind its ports: remove it so it does not
+		// restart-loop, then recreate below.
+		a.removeCaddyContainer()
+	}
+	if port, free := caddyHostPortsAvailable(); !free {
+		return caddyPortsBusyError(port)
 	}
 	if !a.docker.ImageExists(ctx, a.cfg.CaddyImage) {
 		if err := a.pullImage(ctx, a.cfg.CaddyImage, nil, nil); err != nil {
@@ -80,12 +99,48 @@ func (a *Agent) ensureCaddyContainer(ctx context.Context) error {
 		return fmt.Errorf("create caddy container: %w", err)
 	}
 	if err := a.docker.StartContainer(ctx, caddyContainerName); err != nil {
+		a.removeCaddyContainer()
 		return fmt.Errorf("start caddy container: %w", err)
 	}
 	if err := a.waitCaddyAdmin(ctx, 25*time.Second); err != nil {
+		// Typically the container exited because ports 80/443 are already bound
+		// by another service on this host (for example the panel's own Caddy).
+		a.removeCaddyContainer()
 		return fmt.Errorf("caddy admin API did not become ready: %w", err)
 	}
 	return nil
+}
+
+// caddyHostPortsAvailable reports whether ports 80 and 443 can be bound on this
+// host. Dedicated worker nodes have both free; on a single-host install the
+// control plane's own reverse proxy already owns them, so the worker must not
+// start a competing proxy (it would either fail to bind or, worse, race with
+// the panel's proxy whenever that service restarts).
+func caddyHostPortsAvailable() (int, bool) {
+	var listeners []net.Listener
+	defer func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}()
+	for _, port := range []int{80, 443} {
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			return port, false
+		}
+		listeners = append(listeners, ln)
+	}
+	return 0, true
+}
+
+func caddyPortsBusyError(port int) error {
+	return fmt.Errorf("cannot start the reverse proxy: TCP port %d is already in use by another service on this node (for example the control plane's own Caddy); domain proxy features are unavailable on this host", port)
+}
+
+func (a *Agent) removeCaddyContainer() {
+	cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_ = a.docker.RemoveContainer(cctx, caddyContainerName, true, false)
 }
 
 func (a *Agent) ensureCaddyRunningSafe(ctx context.Context) error {
@@ -96,7 +151,7 @@ func (a *Agent) ensureCaddyRunningSafe(ctx context.Context) error {
 
 func (a *Agent) waitCaddyAdmin(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	for {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, caddyAdmin+"/config/", nil)
 		resp, err := a.caddyHTTP().Do(req)
 		if err == nil {
@@ -106,13 +161,25 @@ func (a *Agent) waitCaddyAdmin(ctx context.Context, timeout time.Duration) error
 				return nil
 			}
 		}
+		// Detect a container that exited (for example because ports 80/443 are
+		// already bound by another service) instead of waiting the full timeout.
+		if info, ierr := a.docker.InspectContainer(ctx, caddyContainerName); ierr == nil {
+			if info.RestartCount > 0 {
+				return fmt.Errorf("lowkey-caddy exited and restarted %d time(s); ports 80/443 may already be in use on this host", info.RestartCount)
+			}
+			if !info.State.Running && info.State.Status != "created" {
+				return fmt.Errorf("lowkey-caddy is not running (status %s, exit code %d); ports 80/443 may already be in use on this host", info.State.Status, info.State.ExitCode)
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for the Caddy admin API on " + caddyAdminAddr)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(400 * time.Millisecond):
 		}
 	}
-	return errors.New("timed out waiting for the Caddy admin API on 127.0.0.1:2019")
 }
 
 // caddyStatus reports the proxy container state and scanned certificates.
@@ -352,7 +419,7 @@ func renderCaddyConfig(req *protocol.ProxyApplyRequest, certFiles map[string]str
 		apps["tls"] = tlsApp
 	}
 
-	cfg := map[string]any{"admin": map[string]any{"listen": "127.0.0.1:2019"}}
+	cfg := map[string]any{"admin": map[string]any{"listen": caddyAdminAddr}}
 	if len(apps) > 0 {
 		cfg["apps"] = apps
 	}

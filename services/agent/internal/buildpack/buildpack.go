@@ -4,6 +4,7 @@
 package buildpack
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lowkey-cloudpanel/lowkey/pkg/protocol"
@@ -218,8 +220,13 @@ func hasStaticEntry(c *Context) bool {
 }
 
 func escapeJSON(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
+	// Encoder with SetEscapeHTML(false) keeps shell operators such as && and >
+	// readable in generated Dockerfiles instead of emitting \u0026 / \u003e.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 func hasShellMeta(s string) bool {
@@ -232,7 +239,12 @@ func cmdLine(cmd string) string {
 		return ""
 	}
 	if hasShellMeta(cmd) {
-		return "CMD " + escapeJSON(cmd)
+		// Compound shell commands keep /bin/sh as the entry process (commands
+		// that want to replace it use `exec` themselves). JSON exec form keeps
+		// quotes, $, && and friends intact; the old shell-form `CMD "..."` handed
+		// the surrounding quotes to /bin/sh, which then looked for a command
+		// whose name contained the whole script and exited immediately.
+		return "CMD [\"sh\", \"-c\", " + escapeJSON(cmd) + "]"
 	}
 	return "CMD [\"sh\", \"-c\", " + escapeJSON("exec "+cmd) + "]"
 }
@@ -245,6 +257,149 @@ func versionOr(v, def string) string {
 		return def
 	}
 	return v
+}
+
+var (
+	majorMinorRe  = regexp.MustCompile(`(\d+\.\d+)`)
+	dotnetTfmRe   = regexp.MustCompile(`(?i)<TargetFrameworks?>[^<]*net(\d+\.\d+)`)
+	goDirectiveRe = regexp.MustCompile(`(?m)^\s*go\s+(\d+\.\d+)`)
+	requiresPyRe  = regexp.MustCompile(`requires-python\s*=\s*["'][^"']*?(\d+\.\d+)`)
+	pipfilePyRe   = regexp.MustCompile(`python(?:_full)?_version\s*=\s*["'](\d+\.\d+)`)
+	gemfileRubyRe = regexp.MustCompile(`(?m)^\s*ruby\s+["'](\d+\.\d+)`)
+	javaPomRe     = regexp.MustCompile(`<(?:java\.version|maven\.compiler\.release|maven\.compiler\.source)>(\d+)<`)
+	javaGradleRe  = regexp.MustCompile(`(?:sourceCompatibility\s*=\s*|JavaLanguageVersion\.of\()['"]?(\d+)`)
+	composerPhpRe = regexp.MustCompile(`(\d+\.\d+)`)
+)
+
+// firstLine returns the first non-empty line of a hint file.
+func firstLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// detectNodeVersion derives the Node.js major version from project metadata
+// (.nvmrc, .node-version, package.json engines) and falls back to the default.
+func detectNodeVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "22")
+	}
+	nodeMajor := func(raw string) string {
+		// Accepts plain versions ("20", "v20.11.0") and ranges (">=20.9.0", "^20").
+		if m := regexp.MustCompile(`(\d{1,2})`).FindStringSubmatch(strings.TrimSpace(raw)); len(m) == 2 {
+			if n, err := strconv.Atoi(m[1]); err == nil && n >= 16 && n <= 26 {
+				return m[1]
+			}
+		}
+		return ""
+	}
+	for _, rel := range []string{".nvmrc", ".node-version"} {
+		if v := nodeMajor(firstLine(c.readHint(rel, 256))); v != "" {
+			return v
+		}
+	}
+	if pkg := readPackageJSON(c); pkg.Engines != nil {
+		if v := nodeMajor(pkg.Engines["node"]); v != "" {
+			return v
+		}
+	}
+	return "22"
+}
+
+// detectPythonVersion derives the Python major.minor version from project files.
+func detectPythonVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "3.12")
+	}
+	if m := majorMinorRe.FindStringSubmatch(firstLine(c.readHint(".python-version", 256))); len(m) == 2 {
+		return m[1]
+	}
+	if m := requiresPyRe.FindStringSubmatch(c.readHint("pyproject.toml", 64<<10)); len(m) == 2 {
+		return m[1]
+	}
+	if m := pipfilePyRe.FindStringSubmatch(c.readHint("Pipfile", 32<<10)); len(m) == 2 {
+		return m[1]
+	}
+	return "3.12"
+}
+
+// detectGoVersion derives the Go major.minor version from go.mod.
+func detectGoVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "1.23")
+	}
+	if m := goDirectiveRe.FindStringSubmatch(c.readHint("go.mod", 64<<10)); len(m) == 2 {
+		return versionOr(m[1], "1.23")
+	}
+	return "1.23"
+}
+
+// detectDotnetVersion derives the .NET version from the first project file.
+func detectDotnetVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "8.0")
+	}
+	for _, f := range c.Files {
+		if !strings.HasSuffix(strings.ToLower(f), ".csproj") {
+			continue
+		}
+		if m := dotnetTfmRe.FindStringSubmatch(c.readHint(f, 64<<10)); len(m) == 2 {
+			return versionOr(m[1], "8.0")
+		}
+	}
+	return "8.0"
+}
+
+// detectRubyVersion derives the Ruby major.minor version from .ruby-version/Gemfile.
+func detectRubyVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "3.3")
+	}
+	if m := majorMinorRe.FindStringSubmatch(firstLine(c.readHint(".ruby-version", 256))); len(m) == 2 {
+		return m[1]
+	}
+	if m := gemfileRubyRe.FindStringSubmatch(c.readHint("Gemfile", 32<<10)); len(m) == 2 {
+		return m[1]
+	}
+	return "3.3"
+}
+
+// detectPHPVersion derives the PHP major.minor version from composer.json.
+func detectPHPVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "8.4")
+	}
+	var meta struct {
+		Require map[string]string `json:"require"`
+	}
+	if json.Unmarshal([]byte(c.readHint("composer.json", 256<<10)), &meta) == nil {
+		if m := composerPhpRe.FindStringSubmatch(meta.Require["php"]); len(m) == 2 {
+			return versionOr(m[1], "8.4")
+		}
+	}
+	return "8.4"
+}
+
+// detectJavaVersion derives the Java feature version from Maven/Gradle build files.
+func detectJavaVersion(c *Context) string {
+	if v := strings.TrimSpace(c.Version); v != "" {
+		return versionOr(v, "21")
+	}
+	for _, src := range []string{c.readHint("pom.xml", 128<<10), c.readHint("build.gradle", 64<<10), c.readHint("build.gradle.kts", 64<<10)} {
+		for _, re := range []*regexp.Regexp{javaPomRe, javaGradleRe} {
+			if m := re.FindStringSubmatch(src); len(m) == 2 {
+				switch m[1] {
+				case "17", "21":
+					return m[1]
+				}
+			}
+		}
+	}
+	return "21"
 }
 
 func shQuote(s string) string {
@@ -298,6 +453,7 @@ type packageJSON struct {
 	Main            string            `json:"main"`
 	Scripts         map[string]string `json:"scripts"`
 	PackageManager  string            `json:"packageManager"`
+	Engines         map[string]string `json:"engines"`
 	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
 }
@@ -327,6 +483,25 @@ func readPackageJSON(c *Context) packageJSON {
 	return p
 }
 
+// nextExportsStatic reports whether next.config.* uses output: 'export', in
+// which case `next start` is not available and the built `out/` directory must
+// be served as a static site.
+func nextExportsStatic(c *Context) bool {
+	for _, f := range []string{"next.config.js", "next.config.mjs", "next.config.cjs", "next.config.ts"} {
+		if !c.hasFile(f) {
+			continue
+		}
+		// Comments are stripped coarsely so commented-out options do not count.
+		src := c.readHint(f, 64<<10)
+		src = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(src, "")
+		src = regexp.MustCompile(`(?m)//.*$`).ReplaceAllString(src, "")
+		if regexp.MustCompile(`output\s*:\s*["']export["']`).MatchString(src) {
+			return true
+		}
+	}
+	return false
+}
+
 // detectNodeFramework inspects package.json/config files. It reports whether
 // the repository is a build-to-static frontend that should be served by nginx
 // rather than a long-running Node.js server.
@@ -342,14 +517,20 @@ func detectNodeFramework(c *Context) (string, bool) {
 	startScript := pkg.script("start")
 
 	switch {
-	case c.hasFile("next.config.js") || c.hasFile("next.config.mjs") || c.hasFile("next.config.ts") || pkg.hasDep("next"):
+	case c.hasFile("next.config.js") || c.hasFile("next.config.mjs") || c.hasFile("next.config.cjs") || c.hasFile("next.config.ts") || pkg.hasDep("next"):
+		if nextExportsStatic(c) {
+			return "Next.js", true
+		}
 		return "Next.js", false
-	case c.hasFile("nuxt.config.ts") || c.hasFile("nuxt.config.js") || pkg.hasDep("nuxt"):
+	case c.hasFile("nuxt.config.ts") || c.hasFile("nuxt.config.js") || c.hasFile("nuxt.config.mjs") || pkg.hasDep("nuxt"):
 		return "Nuxt", false
+	case c.hasFile("svelte.config.js") || c.hasFile("svelte.config.mjs") || c.hasFile("svelte.config.ts") || pkg.hasDep("@sveltejs/kit"):
+		if pkg.hasDep("@sveltejs/adapter-static") {
+			return "SvelteKit", true
+		}
+		return "SvelteKit", false
 	case c.hasFile("angular.json") || pkg.hasDep("@angular/core") || strings.Contains(buildScript, "ng build"):
 		return "Angular", true
-	case c.hasFile("vite.config.ts") || c.hasFile("vite.config.js") || c.hasFile("vite.config.mjs") || pkg.hasDep("vite") || strings.Contains(buildScript, "vite build"):
-		return "Vite", true
 	case c.hasFile("astro.config.mjs") || c.hasFile("astro.config.ts") || c.hasFile("astro.config.js") || pkg.hasDep("astro") || strings.Contains(buildScript, "astro build"):
 		return "Astro", true
 	case c.hasFile("gatsby-config.js") || c.hasFile("gatsby-config.ts") || c.hasFile("gatsby-config.mjs") || pkg.hasDep("gatsby") || strings.Contains(buildScript, "gatsby build"):
@@ -358,11 +539,8 @@ func detectNodeFramework(c *Context) (string, bool) {
 		return "Vue CLI", true
 	case pkg.hasDep("react-scripts") || strings.Contains(buildScript, "react-scripts build"):
 		return "Create React App", true
-	case c.hasFile("svelte.config.js") || c.hasFile("svelte.config.mjs") || pkg.hasDep("@sveltejs/kit"):
-		if pkg.hasDep("@sveltejs/adapter-static") {
-			return "SvelteKit", true
-		}
-		return "SvelteKit", false
+	case c.hasFile("vite.config.ts") || c.hasFile("vite.config.js") || c.hasFile("vite.config.mjs") || c.hasFile("vite.config.mts") || pkg.hasDep("vite") || strings.Contains(buildScript, "vite build"):
+		return "Vite", true
 	case pkg.hasDep("@nestjs/core"):
 		return "NestJS", false
 	case pkg.hasDep("express", "fastify", "koa", "hono", "@hapi/hapi", "restify"):
@@ -429,16 +607,37 @@ func staticPublishDir(c *Context, framework string) string {
 	return ""
 }
 
+// pythonCandidateFiles are the conventional module locations scanned for an
+// ASGI/WSGI application object or factory. Order matters: root-level modules
+// win over nested ones.
+var pythonCandidateFiles = []string{
+	"main.py", "app.py", "server.py", "wsgi.py", "asgi.py",
+	"src/main.py", "src/app.py", "app/main.py", "api/main.py",
+	"backend/main.py", "backend/app/main.py",
+}
+
+var (
+	fastapiAppRe   = regexp.MustCompile(`(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=\s*(?:fastapi\.)?FastAPI\s*\(`)
+	flaskAppRe     = regexp.MustCompile(`(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=\s*Flask\s*\(`)
+	flaskFactoryRe = regexp.MustCompile(`(?m)^def\s+create_app\s*\(`)
+)
+
 func pythonFramework(c *Context) string {
 	if c.hasFile("manage.py") {
 		return "Django"
 	}
-	hint := strings.ToLower(c.readText(32<<10, "main.py", "app.py", "src/main.py", "app/main.py", "backend/main.py", "api/main.py", "src/app.py", "wsgi.py", "asgi.py"))
-	switch {
-	case strings.Contains(hint, "fastapi("):
-		return "FastAPI"
-	case strings.Contains(hint, "flask("):
-		return "Flask"
+	for _, rel := range pythonCandidateFiles {
+		if !c.hasFile(rel) {
+			continue
+		}
+		content := c.readHint(rel, 64<<10)
+		lower := strings.ToLower(content)
+		if fastapiAppRe.MatchString(content) || strings.Contains(lower, "fastapi(") {
+			return "FastAPI"
+		}
+		if flaskAppRe.MatchString(content) || strings.Contains(lower, "flask(") {
+			return "Flask"
+		}
 	}
 	deps := strings.ToLower(c.readText(128<<10, "requirements.txt", "pyproject.toml", "Pipfile"))
 	switch {
@@ -553,7 +752,7 @@ func nodeImage(c *Context, runtime, pm string) string {
 	if runtime == "bun" || pm == "bun" {
 		return "oven/bun:" + versionOr(c.Version, "1") + "-slim"
 	}
-	return "node:" + versionOr(c.Version, "22") + "-bookworm-slim"
+	return "node:" + detectNodeVersion(c) + "-bookworm-slim"
 }
 
 func nodeInstallRun(c *Context, pm, override string) string {
@@ -601,13 +800,24 @@ func nodeDefaultBuild(c *Context, pm string, pkg packageJSON, override string) s
 	return nodeRunCmd(pm, "build")
 }
 
-func nodeDefaultStart(c *Context, pm string, pkg packageJSON) (string, error) {
+func nodeDefaultStart(c *Context, pm string, pkg packageJSON, framework string) (string, error) {
 	if pkg.script("start") != "" {
 		return nodeRunCmd(pm, "start"), nil
 	}
 	run := "node"
 	if pm == "bun" {
 		run = "bun"
+	}
+	switch framework {
+	case "SvelteKit":
+		// @sveltejs/adapter-node emits a self-contained server at build/index.js.
+		if pm == "bun" {
+			return "bun ./build/index.js", nil
+		}
+		return "node build", nil
+	case "Nuxt":
+		// Nuxt 3+ emits a standalone Node server at .output/server/index.mjs.
+		return run + " .output/server/index.mjs", nil
 	}
 	if main := strings.TrimSpace(pkg.Main); main != "" {
 		return run + " " + main, nil
@@ -622,6 +832,7 @@ func nodeDefaultStart(c *Context, pm string, pkg packageJSON) (string, error) {
 
 func nodeDockerfile(c *Context, port int, runtime string) (string, error) {
 	pkg := readPackageJSON(c)
+	framework, _ := detectNodeFramework(c)
 	pm := nodePackageManager(c)
 	if runtime == "bun" {
 		pm = "bun"
@@ -632,7 +843,7 @@ func nodeDockerfile(c *Context, port int, runtime string) (string, error) {
 	startCmd := c.StartCommand
 	if startCmd == "" {
 		var err error
-		startCmd, err = nodeDefaultStart(c, pm, pkg)
+		startCmd, err = nodeDefaultStart(c, pm, pkg, framework)
 		if err != nil {
 			return "", err
 		}
@@ -657,33 +868,13 @@ func nodeDockerfile(c *Context, port int, runtime string) (string, error) {
 	}
 	b.WriteString(extBlock(c, "runtime"))
 	b.WriteString("COPY --from=build --chown=1000:1000 /app /app\n")
+	// COPY --chown only changes the ownership of copied files; the existing
+	// /app directory itself stays root-owned, which breaks apps that write to
+	// their working directory (uploads, SQLite, caches) as the non-root user.
+	b.WriteString("RUN chown 1000:1000 /app\n")
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))
 	b.WriteString(cmdLine(startCmd) + "\n")
 	return b.String(), nil
-}
-
-type pythonModule struct {
-	Dir  string // "" for repository root
-	Mod  string // module name without .py
-	File string // relative file path
-}
-
-func findPythonModule(c *Context, needle string) (pythonModule, bool) {
-	for _, rel := range []string{"main.py", "app.py", "src/main.py", "app/main.py", "backend/main.py", "api/main.py", "src/app.py", "wsgi.py", "asgi.py"} {
-		if !c.hasFile(rel) {
-			continue
-		}
-		content := c.readHint(rel, 32<<10)
-		if needle != "" && !strings.Contains(content, needle) {
-			continue
-		}
-		dir := path.Dir(rel)
-		if dir == "." {
-			dir = ""
-		}
-		return pythonModule{Dir: dir, Mod: strings.TrimSuffix(path.Base(rel), ".py"), File: rel}, true
-	}
-	return pythonModule{}, false
 }
 
 func pythonInstallStep(c *Context) string {
@@ -698,7 +889,10 @@ func pythonInstallStep(c *Context) string {
 	case c.hasFile("pyproject.toml"):
 		return "RUN pip install --no-cache-dir ."
 	case c.hasFile("Pipfile"):
-		return "RUN pip install --no-cache-dir pipenv && pipenv install --deploy --system"
+		// Pipenv installs into the active environment (--system), which is the
+		// /opt/venv that gets copied to the runtime stage. --deploy is only valid
+		// when a Pipfile.lock exists.
+		return "RUN pip install --no-cache-dir pipenv && if [ -f Pipfile.lock ]; then pipenv install --deploy --system; else pipenv install --system --skip-lock; fi"
 	}
 	return "RUN true"
 }
@@ -707,25 +901,62 @@ func pythonStartCommand(c *Context, framework string, port int) (string, error) 
 	if framework == "Django" && c.hasFile("manage.py") {
 		return fmt.Sprintf("python manage.py runserver 0.0.0.0:%d --noreload", port), nil
 	}
+	moduleRef := func(rel string) (dir, mod, prefix string) {
+		dir = path.Dir(rel)
+		if dir == "." {
+			dir = ""
+		}
+		mod = strings.TrimSuffix(path.Base(rel), ".py")
+		prefix = mod
+		if dir != "" {
+			prefix = strings.ReplaceAll(dir, "/", ".") + "." + mod
+		}
+		return dir, mod, prefix
+	}
 	if framework == "FastAPI" {
-		if m, ok := findPythonModule(c, "FastAPI("); ok {
-			cmd := fmt.Sprintf("uvicorn %s:app --host 0.0.0.0 --port %d", m.Mod, port)
-			if m.Dir != "" {
-				cmd += " --app-dir " + m.Dir
+		for _, rel := range pythonCandidateFiles {
+			if !c.hasFile(rel) {
+				continue
 			}
-			return cmd, nil
+			content := c.readHint(rel, 64<<10)
+			if m := fastapiAppRe.FindStringSubmatch(content); len(m) == 2 {
+				dir, mod, _ := moduleRef(rel)
+				cmd := fmt.Sprintf("uvicorn %s:%s --host 0.0.0.0 --port %d", mod, m[1], port)
+				if dir != "" {
+					cmd += " --app-dir " + dir
+				}
+				return cmd, nil
+			}
+		}
+		// FastAPI detected (from dependencies or source hints) without a
+		// recognisable instantiation: assume the conventional app object.
+		for _, rel := range []string{"main.py", "app.py", "src/main.py", "app/main.py"} {
+			if c.hasFile(rel) {
+				dir, mod, _ := moduleRef(rel)
+				cmd := fmt.Sprintf("uvicorn %s:app --host 0.0.0.0 --port %d", mod, port)
+				if dir != "" {
+					cmd += " --app-dir " + dir
+				}
+				return cmd, nil
+			}
 		}
 	}
 	if framework == "Flask" {
-		if m, ok := findPythonModule(c, "Flask("); ok {
-			appRef := m.Mod
-			if m.Dir != "" {
-				appRef = strings.ReplaceAll(m.Dir, "/", ".") + "." + m.Mod + ":app"
+		for _, rel := range pythonCandidateFiles {
+			if !c.hasFile(rel) {
+				continue
 			}
-			return fmt.Sprintf("flask --app %s run --host=0.0.0.0 --port=%d", appRef, port), nil
+			content := c.readHint(rel, 64<<10)
+			_, _, prefix := moduleRef(rel)
+			if m := flaskAppRe.FindStringSubmatch(content); len(m) == 2 {
+				return fmt.Sprintf("flask --app %s:%s run --host=0.0.0.0 --port=%d", prefix, m[1], port), nil
+			}
+			if flaskFactoryRe.MatchString(content) {
+				return fmt.Sprintf("flask --app %s:create_app run --host=0.0.0.0 --port=%d", prefix, port), nil
+			}
 		}
 	}
-	for _, cand := range []string{"main.py", "app.py", "src/main.py", "app/main.py", "backend/main.py", "api/main.py"} {
+	for _, cand := range []string{"main.py", "app.py", "server.py", "src/main.py", "app/main.py", "backend/main.py", "api/main.py"} {
 		if c.hasFile(cand) {
 			return "python " + cand, nil
 		}
@@ -734,7 +965,7 @@ func pythonStartCommand(c *Context, framework string, port int) (string, error) 
 }
 
 func pythonDockerfile(c *Context, port int) (string, error) {
-	ver := versionOr(c.Version, "3.12")
+	ver := detectPythonVersion(c)
 	framework := pythonFramework(c)
 	install := pythonInstallStep(c)
 	startCmd := c.StartCommand
@@ -772,26 +1003,37 @@ func pythonDockerfile(c *Context, port int) (string, error) {
 	b.WriteString(extBlock(c, "runtime"))
 	b.WriteString("COPY --from=build /opt/venv /opt/venv\n")
 	b.WriteString("COPY --from=build --chown=1000:1000 /app /app\n")
+	b.WriteString("RUN chown 1000:1000 /app\n")
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))
 	b.WriteString(cmdLine(startCmd) + "\n")
 	return b.String(), nil
 }
 
 func phpDockerfile(c *Context, port int) (string, error) {
-	ver := versionOr(c.Version, "8.4")
+	ver := detectPHPVersion(c)
 	laravel := c.hasFile("artisan")
 	startCmd := c.StartCommand
 	if startCmd == "" {
 		switch {
 		case laravel:
-			startCmd = fmt.Sprintf("php artisan serve --host=0.0.0.0 --port=%d", port)
+			// Start PHP's built-in server directly with Laravel's router script
+			// instead of `php artisan serve`: the artisan command re-spawns the
+			// server with a filtered environment, dropping container variables
+			// such as the SESSION_DRIVER/CACHE_STORE defaults set above, while
+			// the router script serves every route from public/ in-process.
+			// The router script resolves index.php relative to the working
+			// directory, so run it from public/.
+			startCmd = fmt.Sprintf("if [ -f vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php ]; then cd public && exec php -S 0.0.0.0:%d ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php; else exec php artisan serve --host=0.0.0.0 --port=%d; fi", port, port)
 		case c.hasFile("public/index.php"):
 			startCmd = fmt.Sprintf("php -S 0.0.0.0:%d -t public", port)
 		default:
 			startCmd = fmt.Sprintf("php -S 0.0.0.0:%d", port)
 		}
 	}
-	composerInstall := "composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts"
+	// --ignore-platform-reqs keeps the vendor stage independent of the composer
+	// image's PHP build/extensions; the real extensions are installed in the
+	// runtime stage below, which matches the app's own PHP version.
+	composerInstall := "composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts --ignore-platform-reqs"
 	if c.InstallCommand != "" {
 		composerInstall = c.InstallCommand
 	}
@@ -853,8 +1095,18 @@ func phpDockerfile(c *Context, port int) (string, error) {
 	if hasAssets {
 		b.WriteString("COPY --from=assets --chown=1000:1000 /app/public /app/public\n")
 	}
+	b.WriteString("RUN chown 1000:1000 /app\n")
 	if laravel {
-		b.WriteString("RUN mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && (php artisan package:discover --ansi || true) && chown -R 1000:1000 storage bootstrap/cache\n")
+		// Laravel needs an application key even for its first request, and the
+		// framework defaults to database-backed sessions/cache which need a
+		// database the app may not have. Generate a key at build time when the
+		// project does not ship one and use file/sync defaults that work without
+		// a database; runtime env vars (panel) override these defaults.
+		b.WriteString("RUN mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && " +
+			"([ -f .env ] || cp .env.example .env 2>/dev/null || touch .env) && " +
+			"(grep -q '^APP_KEY=base64:' .env || php artisan key:generate --force --no-interaction) && " +
+			"(php artisan package:discover --ansi || true) && chown -R 1000:1000 storage bootstrap/cache\n")
+		b.WriteString("ENV SESSION_DRIVER=file CACHE_STORE=file QUEUE_CONNECTION=sync\n")
 	}
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))
 	b.WriteString(cmdLine(startCmd) + "\n")
@@ -888,7 +1140,7 @@ func goBuildTarget(c *Context) string {
 }
 
 func goDockerfile(c *Context, port int) (string, error) {
-	ver := versionOr(c.Version, "1.23")
+	ver := detectGoVersion(c)
 	build := c.BuildCommand
 	if build == "" {
 		build = fmt.Sprintf("CGO_ENABLED=0 GOOS=linux go build -ldflags=\"-s -w\" -o /out/app %s", goBuildTarget(c))
@@ -950,7 +1202,7 @@ func rustDockerfile(c *Context, port int) (string, error) {
 }
 
 func javaDockerfile(c *Context, port int) (string, error) {
-	ver := versionOr(c.Version, "21")
+	ver := detectJavaVersion(c)
 	var b strings.Builder
 	if c.hasFile("pom.xml") {
 		build := c.BuildCommand
@@ -987,16 +1239,18 @@ func javaDockerfile(c *Context, port int) (string, error) {
 }
 
 func rubyDockerfile(c *Context, port int) (string, error) {
-	ver := versionOr(c.Version, "3.3")
+	ver := detectRubyVersion(c)
 	startCmd := c.StartCommand
 	if startCmd == "" {
 		switch {
 		case c.hasFile("config/application.rb"):
 			startCmd = fmt.Sprintf("bundle exec rails server -b 0.0.0.0 -p %d", port)
+		case c.hasFile("config.ru"):
+			// Rack apps (including modular Sinatra apps that also ship an app.rb
+			// defining the application class) are started through config.ru.
+			startCmd = fmt.Sprintf("bundle exec rackup -o 0.0.0.0 -p %d", port)
 		case c.hasFile("app.rb"):
 			startCmd = "bundle exec ruby app.rb"
-		case c.hasFile("config.ru"):
-			startCmd = fmt.Sprintf("bundle exec rackup -o 0.0.0.0 -p %d", port)
 		default:
 			return "", errors.New("L0wkey buildpack: could not determine a start command for this Ruby app. Set a start command in Build & Runtime")
 		}
@@ -1018,13 +1272,14 @@ func rubyDockerfile(c *Context, port int) (string, error) {
 	b.WriteString(extBlock(c, "runtime"))
 	b.WriteString("COPY --from=build /usr/local/bundle /usr/local/bundle\n")
 	b.WriteString("COPY --from=build --chown=1000:1000 /app /app\n")
+	b.WriteString("RUN chown 1000:1000 /app\n")
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))
 	b.WriteString(cmdLine(startCmd) + "\n")
 	return b.String(), nil
 }
 
 func dotnetDockerfile(c *Context, port int) (string, error) {
-	ver := versionOr(c.Version, "8.0")
+	ver := detectDotnetVersion(c)
 	build := c.BuildCommand
 	if build == "" {
 		build = `dotnet publish "$(find . -maxdepth 4 -name '*.csproj' | head -n1)" -c Release -o /out`
@@ -1039,6 +1294,7 @@ func dotnetDockerfile(c *Context, port int) (string, error) {
 	b.WriteString(fmt.Sprintf("ENV ASPNETCORE_URLS=http://+:%d PORT=%d\n", port, port))
 	b.WriteString(extBlock(c, "runtime"))
 	b.WriteString("COPY --from=build /out /app\n")
+	b.WriteString("RUN chown 1000:1000 /app\n")
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))
 	if c.StartCommand != "" {
 		b.WriteString(cmdLine(c.StartCommand) + "\n")

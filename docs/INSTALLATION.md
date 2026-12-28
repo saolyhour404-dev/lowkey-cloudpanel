@@ -165,7 +165,13 @@ The node installer (`installer/install-node.sh`, served as `/node.sh`):
    to 127.0.0.1 only.
 9. Starts `lowkey-agent.service`, which connects over mTLS, reports metrics, and the
    node appears **Online** in the dashboard.
-10. The agent pulls and starts the `lowkey-caddy` reverse-proxy container on first use.
+10. The agent pulls and starts the `lowkey-caddy` reverse-proxy container on first use. Its
+    admin API uses the dedicated loopback port `127.0.0.1:20219` (not Caddy's default 2019)
+    and it is not started when TCP ports 80/443 are already in use on the host. You can
+    therefore enroll the control-plane VPS itself as a worker for default
+    `http://<ip>:<port>` deployments, but domain proxying needs a worker node whose ports
+    80/443 are free. The installer also leaves an existing shared `/opt/lowkey` data root
+    at its original permissions so the control-plane services keep working.
 
 The node install command and the `gateway_url` written to the agent's config are derived from the
 web domain you use to open the panel (auto-detected from the request host, with `LOWKEY_PUBLIC_URL`

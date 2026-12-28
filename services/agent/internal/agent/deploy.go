@@ -797,6 +797,13 @@ func (a *Agent) launchReplicas(ctx context.Context, spec *protocol.DeploySpec, r
 		hostPort := info.HostPort(spec.Port)
 		if hostPort == 0 {
 			cleanup()
+			if !info.State.Running {
+				tail, _ := a.docker.ContainerLogs(context.Background(), name, 25, false)
+				if strings.TrimSpace(tail) != "" {
+					return nil, fmt.Errorf("container %s exited during startup with code %d:\n%s", name, info.State.ExitCode, strings.TrimSpace(tail))
+				}
+				return nil, fmt.Errorf("container %s exited during startup with code %d", name, info.State.ExitCode)
+			}
 			return nil, fmt.Errorf("container %s did not receive a loopback port mapping", name)
 		}
 		publicHostPort := 0
@@ -882,6 +889,13 @@ func (a *Agent) waitHealthy(ctx context.Context, name, id string, hostPort int, 
 		info, err := a.docker.InspectContainer(ctx, id)
 		if err != nil {
 			lastErr = err.Error()
+			runningSince = time.Time{}
+		} else if info.RestartCount > 0 {
+			// A fresh container that already restarted is crash-looping. Never
+			// report it healthy, even if it happens to be running right now.
+			return fmt.Errorf("container restarted %d time(s) before becoming healthy (last exit code %d): %s", info.RestartCount, info.State.ExitCode, lastErr)
+		} else if info.State.Restarting {
+			return fmt.Errorf("container is restarting (crash loop): %s", lastErr)
 		} else if !info.State.Running {
 			return fmt.Errorf("container exited with code %d", info.State.ExitCode)
 		} else {
@@ -894,15 +908,19 @@ func (a *Agent) waitHealthy(ctx context.Context, name, id string, hostPort int, 
 					return nil
 				}
 				lastErr = fmt.Sprintf("health endpoint returned HTTP %d", resp.StatusCode)
+				// The app is listening but unhealthy: never fall back to accepting
+				// it as a non-HTTP service.
+				runningSince = time.Time{}
 			} else {
 				lastErr = herr.Error()
+				if runningSince.IsZero() {
+					runningSince = time.Now()
+				}
 			}
-			if runningSince.IsZero() {
-				runningSince = time.Now()
-			}
-			// For non-HTTP services without a health endpoint, accept a stable running state
-			// after 20 seconds when the root path simply refuses connections.
-			if healthPath == "/" && time.Since(runningSince) > 20*time.Second {
+			// For non-HTTP services without a health endpoint, accept a stable,
+			// never-restarted container after 20 continuous seconds in which the
+			// root path refuses connections (no HTTP response at all).
+			if healthPath == "/" && !runningSince.IsZero() && time.Since(runningSince) > 20*time.Second {
 				return nil
 			}
 		}

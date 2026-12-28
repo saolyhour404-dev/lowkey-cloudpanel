@@ -160,6 +160,11 @@ func (g *Gateway) connectAndServe(ctx context.Context) error {
 
 	pingCtx, cancelPing := context.WithCancel(ctx)
 	go g.pingLoop(pingCtx, conn)
+	// Close the websocket when the run context is cancelled so readLoop returns
+	// immediately on SIGTERM; otherwise a connected agent blocks shutdown until
+	// the peer closes the connection and systemd has to SIGKILL it.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 
 	if g.onReady != nil {
 		go g.onReady(context.Background())

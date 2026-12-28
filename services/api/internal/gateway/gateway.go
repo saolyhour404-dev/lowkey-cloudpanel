@@ -74,15 +74,8 @@ func (g *Gateway) SetHandlers(onConnect, onDisconnect func(nodeID string), onEve
 
 // Start binds the mTLS listener and serves connections until Shutdown.
 func (g *Gateway) Start() error {
-	hosts := uniqueStrings([]string{g.cfg.GatewayHost, "localhost"})
-	// Filter IP literals out of DNS names.
-	dnsNames := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		if net.ParseIP(h) == nil && h != "" {
-			dnsNames = append(dnsNames, h)
-		}
-	}
-	gwCert, err := g.ca.EnsureGatewayCert(g.cfg.ConfigDir, dnsNames, g.cfg.GatewayIPs)
+	dnsNames, gatewayIPs := gatewayCertNames(g.cfg.GatewayHost, g.cfg.GatewayIPs)
+	gwCert, err := g.ca.EnsureGatewayCert(g.cfg.ConfigDir, dnsNames, gatewayIPs)
 	if err != nil {
 		return fmt.Errorf("prepare gateway certificate: %w", err)
 	}

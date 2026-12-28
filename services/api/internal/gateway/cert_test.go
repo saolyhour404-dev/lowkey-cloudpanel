@@ -41,6 +41,38 @@ func newCertTestGateway(t *testing.T) *Gateway {
 	return g
 }
 
+func TestGatewayCertNamesCoverIPHost(t *testing.T) {
+	// IP-only installs configure GatewayHost as an IP literal; it must end up in
+	// the IP SANs (not dropped, not emitted as a DNS name).
+	dns, ips := gatewayCertNames("167.104.169.121", []string{"127.0.0.1", "::1"})
+	for _, want := range []string{"localhost"} {
+		if !slices.Contains(dns, want) {
+			t.Errorf("DNS SANs %v missing %q", dns, want)
+		}
+	}
+	if slices.Contains(dns, "167.104.169.121") {
+		t.Errorf("IP literal leaked into DNS SANs: %v", dns)
+	}
+	for _, want := range []string{"127.0.0.1", "::1", "167.104.169.121"} {
+		if !slices.Contains(ips, want) {
+			t.Errorf("IP SANs %v missing %q", ips, want)
+		}
+	}
+	// Duplicate configuration entries must be de-duplicated.
+	_, dup := gatewayCertNames("10.0.0.7", []string{"10.0.0.7", "10.0.0.7", "127.0.0.1"})
+	if len(dup) != 2 {
+		t.Errorf("duplicate IPs were not de-duplicated: %v", dup)
+	}
+	// Domain installs keep the domain as a DNS SAN and preserve configured IPs.
+	dns2, ips2 := gatewayCertNames("Panel.Example.com", []string{"203.0.113.5"})
+	if !slices.Contains(dns2, "panel.example.com") || !slices.Contains(dns2, "localhost") {
+		t.Errorf("domain DNS SANs = %v", dns2)
+	}
+	if !slices.Contains(ips2, "203.0.113.5") {
+		t.Errorf("domain IP SANs = %v", ips2)
+	}
+}
+
 func TestEnsureHostDNS(t *testing.T) {
 	g := newCertTestGateway(t)
 	firstSerial := g.tlsCert.Leaf.SerialNumber

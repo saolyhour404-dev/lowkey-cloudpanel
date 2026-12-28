@@ -280,7 +280,17 @@ create_user_and_dirs() {
     usermod -aG docker "$SERVICE_USER" || true
   fi
   install -d -m 0755 "$INSTALL_BIN"
-  install -d -m 0700 "$DATA_ROOT" "$DATA_ROOT/data" "$DATA_ROOT/data/volumes" "$DATA_ROOT/data/databases" "$DATA_ROOT/data/caddy" "$DATA_ROOT/backups" "$DATA_ROOT/builds"
+  # Never tighten the mode of an existing data root: on a single-host install
+  # (worker agent on the control-plane VPS) $DATA_ROOT defaults to the panel's
+  # own /opt/lowkey directory, which the unprivileged lowkey services must
+  # still be able to traverse. Create it only when missing, then prepare the
+  # node-specific subdirectories.
+  if [ ! -d "$DATA_ROOT" ]; then
+    install -d -m 0700 "$DATA_ROOT"
+  fi
+  for _node_dir in data data/volumes data/databases data/caddy backups builds; do
+    install -d -m 0700 "$DATA_ROOT/$_node_dir"
+  done
   install -d -m 0700 "$AGENT_DIR"
   # The agent runs as root (it owns the Docker socket and managed host paths);
   # the deploy user's home is where synced SSH keys are written.

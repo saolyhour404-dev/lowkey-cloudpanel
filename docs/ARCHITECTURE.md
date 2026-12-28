@@ -218,9 +218,14 @@ Manual node selection (`node_id` on the application) bypasses the scheduler.
 ## 6. Networking model
 
 - **Ingress**: one Caddy container per worker node (`lowkey-caddy`, host network,
-  admin API bound to `127.0.0.1:2019`). The control plane renders the full Caddy JSON
+  admin API bound to the dedicated loopback port `127.0.0.1:20219` - never Caddy's default
+  2019, which a host-level Caddy may own). The control plane renders the full Caddy JSON
   config per node from `domains`, `proxy_configs` and certificate records and pushes it
-  via the agent.
+  via the agent. When TCP ports 80/443 are already bound by another service on the host
+  (for example the control plane's own system Caddy on a single-host install), the agent
+  does not start `lowkey-caddy`: deployments still succeed and the default
+  `http://<node ip>:<port>` access URL works, while domain proxying requires a worker node
+  with ports 80/443 free.
 - **Application upstreams**: every replica publishes on `127.0.0.1:<allocated_port>`;
   Caddy load-balances across replica ports. The first replica of each application additionally
   binds the app container port to `0.0.0.0:<random_port>`; the control plane records
