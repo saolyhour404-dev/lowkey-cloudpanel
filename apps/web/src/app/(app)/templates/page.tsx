@@ -7,11 +7,13 @@ import {
   Activity,
   BarChart3,
   Database,
+  ExternalLink,
   FlaskConical,
   GitBranch,
   KeyRound,
   Layers,
   LayoutTemplate,
+  Music,
   Newspaper,
   PenTool,
   Rocket,
@@ -57,6 +59,7 @@ const ICONS: Record<string, LucideIcon> = {
   Layers,
   FlaskConical,
   Database,
+  Music,
 };
 
 interface TemplateCatalogResponse {
@@ -170,6 +173,18 @@ function DeployTemplateDialog({ template, open, onOpenChange }: { template: Temp
                 · volume <span className="font-mono text-foreground">{template.volume_mount}</span>
               </>
             ) : null}
+            {template.secret_env?.length ? (
+              <div className="mt-1.5">
+                Auto-generates secret <span className="font-mono text-foreground">{template.secret_env.join(", ")}</span> — connection details appear on the app page.
+              </div>
+            ) : null}
+            {template.homepage ? (
+              <div className="mt-1.5">
+                <a href={template.homepage} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-primary hover:underline">
+                  Project page <ExternalLink className="size-3" />
+                </a>
+              </div>
+            ) : null}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -239,7 +254,14 @@ export default function TemplatesPage() {
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <h3 className="truncate text-[14.5px] font-semibold tracking-tight">{t.name}</h3>
+                          {t.homepage ? (
+                            <a href={t.homepage} target="_blank" rel="noreferrer noopener" className="inline-flex min-w-0 items-center gap-1 truncate text-[14.5px] font-semibold tracking-tight hover:text-primary">
+                              <span className="truncate">{t.name}</span>
+                              <ExternalLink className="size-3 shrink-0 opacity-60" />
+                            </a>
+                          ) : (
+                            <h3 className="truncate text-[14.5px] font-semibold tracking-tight">{t.name}</h3>
+                          )}
                           <Badge variant="outline">{t.category}</Badge>
                         </div>
                         <p className="mt-1.5 line-clamp-2 min-h-[38px] text-[12.5px] leading-relaxed text-muted-foreground">{t.description}</p>
@@ -249,6 +271,7 @@ export default function TemplatesPage() {
                       <Badge variant="secondary">: {t.port}</Badge>
                       <Badge variant="outline">{t.source_type === "image" ? `${t.docker_image?.split("/").pop()}:${t.docker_tag}` : "Git + buildpack"}</Badge>
                       {t.volume_mount ? <Badge variant="outline">persistent volume</Badge> : null}
+                      {t.secret_env?.length ? <Badge variant="outline">auto password</Badge> : null}
                       {t.runtime ? <Badge variant="outline">{t.runtime} {t.runtime_version}</Badge> : null}
                     </div>
                     <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-4">

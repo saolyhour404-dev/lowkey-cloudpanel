@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -25,6 +27,15 @@ func (s *Server) handleListTemplates(c *gin.Context) {
 		"templates": TemplateCatalog, "runtimes": RuntimeCatalog, "build_methods": BuildMethods, "extensions": exts,
 		"database_types": orchestrator.DatabaseCatalog,
 	})
+}
+
+// templateSecretValue generates a URL-safe random secret for template env vars.
+func templateSecretValue() string {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 // POST /api/v1/templates/:key/deploy
@@ -151,6 +162,24 @@ func (s *Server) handleDeployTemplate(c *gin.Context) {
 	for k, v := range tpl.DefaultEnv {
 		if enc, eerr := s.box.EncryptString(v); eerr == nil {
 			_, _ = s.st.UpsertAppEnvVar(ctx, created.ID, k, enc, false, "runtime")
+		}
+	}
+	// Random per-deployment secrets (for example the Lavalink server password).
+	for _, key := range tpl.SecretEnv {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		val := templateSecretValue()
+		if val == "" {
+			continue
+		}
+		enc, eerr := s.box.EncryptString(val)
+		if eerr != nil {
+			continue
+		}
+		if _, verr := s.st.UpsertAppEnvVar(ctx, created.ID, key, enc, true, "runtime"); verr != nil {
+			s.log.Warn("template secret env creation failed", "template", tpl.Key, "key", key, "error", verr)
 		}
 	}
 	// Persistent volume for templates that need one.

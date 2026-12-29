@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox, formatMB, timeAgo } from "@lowkey/ui";
 import { DeploymentsTable } from "@/components/deployments-table";
 import { CodeBlock } from "@/components/code-block";
+import { LavalinkConnectCard } from "@/components/application/lavalink-connect";
 import { ExtensionPaths } from "@/components/extension-paths";
 import { InfoRow } from "@/components/shared";
 import { apiGet, apiPost, apiUpload, errorMessage } from "@/lib/api";
@@ -190,6 +191,8 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
           </CardContent>
         </Card>
       ) : null}
+
+      <LavalinkConnectCard detail={detail} can={can} />
 
       <div className="grid gap-5 lg:grid-cols-3">
         <Card>

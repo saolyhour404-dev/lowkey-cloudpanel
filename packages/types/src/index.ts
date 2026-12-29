@@ -785,6 +785,8 @@ export interface TemplateInfo {
   start_command?: string;
   health_check_path: string;
   default_env?: Record<string, string>;
+  secret_env?: string[];
+  homepage?: string;
   volume_mount?: string;
   tags: string[];
 }
