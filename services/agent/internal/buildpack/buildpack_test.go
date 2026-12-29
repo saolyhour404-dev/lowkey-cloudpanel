@@ -317,6 +317,67 @@ func TestBuildpackRuntimeDetails(t *testing.T) {
 			wantContain: []string{"CGO_ENABLED=1 GOOS=linux go build"},
 		},
 		{
+			name: "python telegram bot uses bot.py entry",
+			files: map[string]string{
+				"requirements.txt": "python-telegram-bot==21.6\npython-dotenv==1.0.1\n",
+				"bot.py":           "import asyncio\nif __name__ == \"__main__\":\n    asyncio.run(main())\n",
+			},
+			runtime: "python", framework: "",
+			wantContain: []string{"pip install --no-cache-dir -r requirements.txt", "CMD [\"sh\", \"-c\", \"exec python bot.py\"]"},
+		},
+		{
+			name: "python automation script with __main__ guard is detected",
+			files: map[string]string{
+				"requirements.txt": "requests==2.32.3\n",
+				"shop_auto.py":     "def run():\n    pass\n\nif __name__ == '__main__':\n    run()\n",
+			},
+			runtime: "python", framework: "",
+			wantContain: []string{"CMD [\"sh\", \"-c\", \"exec python shop_auto.py\"]"},
+		},
+		{
+			name: "python bot package uses python -m",
+			files: map[string]string{
+				"requirements.txt": "discord.py==2.4.0\n",
+				"bot/__main__.py":  "from .main import main\nmain()\n",
+				"bot/main.py":      "def main():\n    pass\n",
+			},
+			runtime: "python", framework: "",
+			wantContain: []string{"CMD [\"sh\", \"-c\", \"exec python -m bot\"]"},
+		},
+		{
+			name: "python playwright bot bakes chromium and runtime libs",
+			files: map[string]string{
+				"requirements.txt": "playwright==1.49.0\nrequests==2.32.3\n",
+				"bot.py":           "from playwright.sync_api import sync_playwright\nif __name__ == \"__main__\":\n    pass\n",
+			},
+			runtime: "python", framework: "",
+			wantContain: []string{
+				"ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright",
+				"RUN python -m playwright install chromium",
+				"COPY --from=build /ms-playwright /ms-playwright",
+				"libnss3",
+				"CMD [\"sh\", \"-c\", \"exec python bot.py\"]",
+			},
+		},
+		{
+			name: "node bot without start script uses bot.js",
+			files: map[string]string{
+				"package.json": `{"name":"shop-bot","dependencies":{"telegraf":"^4.16.0"}}`,
+				"bot.js":       "console.log('bot running');\n",
+			},
+			runtime: "node", framework: "",
+			wantContain: []string{"RUN npm install --no-audit --no-fund", "CMD [\"sh\", \"-c\", \"exec node bot.js\"]"},
+		},
+		{
+			name: "node worker without start script uses worker.js",
+			files: map[string]string{
+				"package.json": `{"name":"orders-worker","dependencies":{"bullmq":"^5.0.0"}}`,
+				"worker.js":    "console.log('worker running');\n",
+			},
+			runtime: "node", framework: "",
+			wantContain: []string{"CMD [\"sh\", \"-c\", \"exec node worker.js\"]"},
+		},
+		{
 			name: "dotnet publishes first csproj found in nested folders",
 			files: map[string]string{
 				"src/App/App.csproj": "<Project></Project>",

@@ -560,8 +560,17 @@ func detectNodeFramework(c *Context) (string, bool) {
 	return "", false
 }
 
+var nodeEntryCandidates = []string{
+	"server.js", "app.js", "index.js", "main.js", "bot.js", "worker.js",
+	"server.mjs", "app.mjs", "index.mjs", "main.mjs", "bot.mjs",
+	"server.cjs", "index.cjs", "main.cjs", "bot.cjs",
+	"src/index.js", "src/server.js", "src/main.js", "src/bot.js", "src/worker.js",
+	"src/index.mjs", "src/bot.mjs", "src/index.ts", "src/bot.ts", "src/main.ts",
+	"bot/index.js", "bot/index.mjs",
+}
+
 func (c *Context) hasNodeEntryFile() bool {
-	for _, f := range []string{"server.js", "app.js", "index.js", "server.mjs", "app.mjs", "index.mjs", "server.cjs", "index.cjs", "src/index.js", "src/server.js", "src/main.js"} {
+	for _, f := range nodeEntryCandidates {
 		if c.hasFile(f) {
 			return true
 		}
@@ -822,8 +831,18 @@ func nodeDefaultStart(c *Context, pm string, pkg packageJSON, framework string) 
 	if main := strings.TrimSpace(pkg.Main); main != "" {
 		return run + " " + main, nil
 	}
-	for _, cand := range []string{"server.js", "app.js", "index.js", "server.mjs", "app.mjs", "index.mjs", "server.cjs", "src/index.js", "src/server.js", "src/main.js"} {
+	for _, cand := range nodeEntryCandidates {
 		if c.hasFile(cand) {
+			// TypeScript entry files need an installed runtime loader.
+			if strings.HasSuffix(cand, ".ts") {
+				if pkg.hasDep("tsx") {
+					return "npx tsx " + cand, nil
+				}
+				if pkg.hasDep("ts-node") {
+					return "npx ts-node " + cand, nil
+				}
+				continue
+			}
 			return run + " " + cand, nil
 		}
 	}
@@ -956,12 +975,62 @@ func pythonStartCommand(c *Context, framework string, port int) (string, error) 
 			}
 		}
 	}
-	for _, cand := range []string{"main.py", "app.py", "server.py", "src/main.py", "app/main.py", "backend/main.py", "api/main.py"} {
-		if c.hasFile(cand) {
-			return "python " + cand, nil
-		}
+	if cmd := pythonEntryCommand(c); cmd != "" {
+		return cmd, nil
 	}
 	return "", errors.New("L0wkey buildpack: could not determine a start command for this Python app. Set a start command in Build & Runtime")
+}
+
+// pythonEntryCandidates are conventional entry scripts for Python web apps and
+// long-running bots/workers. Order matters: root-level entries win.
+var pythonEntryCandidates = []string{
+	"main.py", "bot.py", "run.py", "start.py", "worker.py", "app.py", "server.py",
+	"telegram_bot.py", "discord_bot.py", "shop_bot.py", "commerce_bot.py",
+	"src/main.py", "src/bot.py", "src/app.py", "src/worker.py",
+}
+
+var pythonNestedEntryCandidates = []string{
+	"bot/main.py", "app/main.py", "backend/main.py", "api/main.py", "backend/app/main.py",
+}
+
+var pythonMainGuardRe = regexp.MustCompile(`(?m)^if\s+__name__\s*==\s*['"]__main__['"]\s*:`)
+
+func pythonEntryCommand(c *Context) string {
+	for _, cand := range pythonEntryCandidates {
+		if c.hasFile(cand) {
+			return "python " + cand
+		}
+	}
+	for _, pkg := range []string{"bot", "worker", "app"} {
+		if c.hasFile(pkg + "/__main__.py") {
+			return "python -m " + pkg
+		}
+	}
+	for _, cand := range pythonNestedEntryCandidates {
+		if c.hasFile(cand) {
+			return "python " + cand
+		}
+	}
+	// Fall back to a root-level script with an explicit __main__ guard (for
+	// example auto_bot.py or order_bot.py).
+	var found []string
+	for _, f := range c.Files {
+		if strings.Contains(f, "/") || !strings.HasSuffix(strings.ToLower(f), ".py") {
+			continue
+		}
+		lower := strings.ToLower(f)
+		if lower == "setup.py" || lower == "conftest.py" || strings.HasPrefix(lower, "test_") || strings.HasSuffix(lower, "_test.py") {
+			continue
+		}
+		if pythonMainGuardRe.MatchString(c.readHint(f, 64<<10)) {
+			found = append(found, f)
+		}
+	}
+	if len(found) > 0 {
+		sort.Strings(found)
+		return "python " + found[0]
+	}
+	return ""
 }
 
 func pythonDockerfile(c *Context, port int) (string, error) {
@@ -983,6 +1052,12 @@ func pythonDockerfile(c *Context, port int) (string, error) {
 	b.WriteString("WORKDIR /app\n")
 	b.WriteString("RUN python -m venv /opt/venv\n")
 	b.WriteString("ENV PATH=\"/opt/venv/bin:$PATH\"\n")
+	usesPlaywright := pythonUsesPlaywright(c)
+	if usesPlaywright {
+		// Automation bots with playwright need the browser binary baked into the
+		// image; runtime system libraries are installed in the runtime stage.
+		b.WriteString("ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright\n")
+	}
 	b.WriteString("COPY . .\n")
 	b.WriteString(install + "\n")
 	switch framework {
@@ -993,20 +1068,37 @@ func pythonDockerfile(c *Context, port int) (string, error) {
 	case "Django":
 		b.WriteString("RUN python -c \"import django\" 2>/dev/null || pip install --no-cache-dir django\n")
 	}
+	if usesPlaywright {
+		b.WriteString("RUN python -m playwright install chromium\n")
+	}
 	b.WriteString("\n")
 	b.WriteString(fmt.Sprintf("FROM python:%s-slim AS runtime\n", ver))
 	b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends libpq5 && rm -rf /var/lib/apt/lists/*\n")
+	if usesPlaywright {
+		b.WriteString("RUN apt-get update && apt-get install -y --no-install-recommends libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libpango-1.0-0 libcairo2 fonts-liberation fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/*\n")
+	}
 	b.WriteString("ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n")
 	b.WriteString("ENV PATH=\"/opt/venv/bin:$PATH\" PYTHONPATH=/app\n")
+	if usesPlaywright {
+		b.WriteString("ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright\n")
+	}
 	b.WriteString(fmt.Sprintf("ENV PORT=%d\n", port))
 	b.WriteString("WORKDIR /app\n")
 	b.WriteString(extBlock(c, "runtime"))
 	b.WriteString("COPY --from=build /opt/venv /opt/venv\n")
+	if usesPlaywright {
+		b.WriteString("COPY --from=build /ms-playwright /ms-playwright\n")
+	}
 	b.WriteString("COPY --from=build --chown=1000:1000 /app /app\n")
 	b.WriteString("RUN chown 1000:1000 /app\n")
 	b.WriteString(fmt.Sprintf("EXPOSE %d\n", port))
 	b.WriteString(cmdLine(startCmd) + "\n")
 	return b.String(), nil
+}
+
+func pythonUsesPlaywright(c *Context) bool {
+	deps := strings.ToLower(c.readText(128<<10, "requirements.txt", "pyproject.toml", "Pipfile"))
+	return strings.Contains(deps, "playwright")
 }
 
 func phpDockerfile(c *Context, port int) (string, error) {
