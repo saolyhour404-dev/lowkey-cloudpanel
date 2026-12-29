@@ -69,7 +69,7 @@ docker compose up -d --build
 
 - Dashboard: `http://<host>` (Caddy → web:3000 for the UI and api:8080 for `/api/*`, `/node.sh`, `/install.sh`).
 - API: `127.0.0.1:8080` on the host; agent gateway: `:8443` (mTLS).
-- First visit shows the one-time owner setup screen (unless `LOWKEY_SEED_ADMIN_EMAIL`/`PASSWORD` are set).
+- During an interactive install the installer prompts for the owner login email and password (or pass `--admin-email` / `--admin-password`); leave the email blank to get the one-time owner setup screen on first visit.
 - Enroll worker nodes by adding a node in the dashboard and running the generated command on each VPS.
 
 ### Production installers (Ubuntu 22.04 / 24.04)

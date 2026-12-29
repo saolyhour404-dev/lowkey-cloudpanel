@@ -49,6 +49,24 @@ warn() { printf '\033[1;33m  warning\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m  error\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
+have_tty() { [ -r /dev/tty ] && { true </dev/tty; } 2>/dev/null; }
+
+prompt_admin_password() {
+  local email="$1" p1 p2
+  while :; do
+    printf 'Password for the initial administrator %s (min 12 characters, hidden): ' "$email" > /dev/tty
+    IFS= read -rs p1 < /dev/tty || { printf '\n' > /dev/tty; die "Password entry aborted."; }
+    printf '\n' > /dev/tty
+    printf 'Repeat password: ' > /dev/tty
+    IFS= read -rs p2 < /dev/tty || { printf '\n' > /dev/tty; die "Password entry aborted."; }
+    printf '\n' > /dev/tty
+    if [ "$p1" != "$p2" ]; then printf 'Passwords do not match, try again.\n' > /dev/tty; continue; fi
+    if [ "${#p1}" -lt 12 ]; then printf 'Password must be at least 12 characters, try again.\n' > /dev/tty; continue; fi
+    ADMIN_PASSWORD="$p1"
+    return 0
+  done
+}
+
 SCRIPT_PATH="${BASH_SOURCE[0]:-$0}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" 2>/dev/null && pwd || true)"
 WORK_DIR=""
@@ -75,10 +93,12 @@ L0wkey Cloudpanel control plane installer
 Options:
   --domain FQDN            Public domain for the dashboard (Caddy obtains HTTPS automatically)
   --http-only              Serve over HTTP on port 80 instead of HTTPS (not recommended)
-  --email ADDRESS          ACME email for Let's Encrypt registration
-  --admin-email ADDRESS    Seed the first owner account (setup screen is skipped)
-  --admin-password PASS    Password for the seeded owner (min 12 chars; generated if omitted)
-  --admin-name NAME        Display name for the seeded owner
+  --email ADDRESS          Contact email for Let's Encrypt (ACME), not the panel login
+  --admin-email ADDRESS    Panel owner login email (prompted interactively when omitted;
+                           leave blank at the prompt to use the browser setup screen)
+  --admin-password PASS    Password for the owner login (min 12 chars; prompted interactively
+                           when --admin-email is set; generated if non-interactive)
+  --admin-name NAME        Display name for the owner account
   --bundle PATH|URL        Release bundle directory, .tar.gz file or URL
   --release-url URL        Base URL serving manifest.json, manifest.json.sig and the release tarball
                            (default: the project's latest GitHub release download URL)
@@ -187,19 +207,35 @@ preflight() {
     die "--admin-password must be at least 12 characters."
   fi
   if [ "$NO_SEED" = "1" ]; then ADMIN_EMAIL=""; ADMIN_PASSWORD=""; fi
-  if [ -n "$ADMIN_EMAIL" ] && [ -z "$ADMIN_PASSWORD" ]; then
-    if [ "$NON_INTERACTIVE" != "1" ] && [ -r /dev/tty ]; then
-      local p1 p2
-      printf 'Password for the initial administrator %s (min 12 characters, hidden): ' "$ADMIN_EMAIL" > /dev/tty
-      IFS= read -rs p1 < /dev/tty || true; printf '\n' > /dev/tty
-      printf 'Repeat password: ' > /dev/tty
-      IFS= read -rs p2 < /dev/tty || true; printf '\n' > /dev/tty
-      [ "$p1" = "$p2" ] || die "Passwords do not match."
-      [ "${#p1}" -ge 12 ] || die "Password must be at least 12 characters."
-      ADMIN_PASSWORD="$p1"
-    else
-      ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
-      GENERATED_ADMIN_PASSWORD="$ADMIN_PASSWORD"
+
+  # Interactive installs can set the first owner login here. Scripted installs
+  # (--non-interactive, no TTY) keep the old behaviour: use --admin-email /
+  # --admin-password, or create the owner on the browser setup screen.
+  if [ "$KEEP_ENV" != "1" ] && [ "$NO_SEED" != "1" ] && [ "$NON_INTERACTIVE" != "1" ] && have_tty; then
+    if [ -z "$ADMIN_EMAIL" ]; then
+      printf 'Admin email for the first owner (leave blank to use the browser setup screen): ' > /dev/tty
+      IFS= read -r ADMIN_EMAIL < /dev/tty || ADMIN_EMAIL=""
+      ADMIN_EMAIL="$(printf '%s' "$ADMIN_EMAIL" | tr -d '[:space:]')"
+    fi
+    if [ -n "$ADMIN_EMAIL" ] && [ -z "$ADMIN_PASSWORD" ]; then
+      prompt_admin_password "$ADMIN_EMAIL"
+    fi
+  fi
+  if [ -n "$ADMIN_PASSWORD" ] && [ -z "$ADMIN_EMAIL" ]; then
+    warn "--admin-password requires --admin-email; ignoring it (create the owner on the setup screen)."
+    ADMIN_PASSWORD=""
+  fi
+  if [ -n "$ADMIN_EMAIL" ]; then
+    if ! printf '%s' "$ADMIN_EMAIL" | grep -Eq '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'; then
+      die "Admin email looks invalid: $ADMIN_EMAIL"
+    fi
+    if [ -z "$ADMIN_PASSWORD" ]; then
+      if [ "$NON_INTERACTIVE" != "1" ] && have_tty; then
+        prompt_admin_password "$ADMIN_EMAIL"
+      else
+        ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
+        GENERATED_ADMIN_PASSWORD="$ADMIN_PASSWORD"
+      fi
     fi
   fi
   if [ -z "$DOMAIN" ] && [ -n "$ACME_EMAIL" ]; then warn "ACME email is ignored without --domain."; fi

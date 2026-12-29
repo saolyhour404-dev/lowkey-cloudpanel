@@ -76,9 +76,13 @@ The installer (`installer/install.sh`) runs these stages and stops on the first 
 11. Install and enable systemd units `lowkey-api.service` (runs `lowkey-api migrate` in
     `ExecStartPre`, then `serve` as the `lowkey` system user) and `lowkey-web.service`
     (Node running `/opt/lowkey/current/web/start.js` on 127.0.0.1:3000).
-12. Optionally seed the first owner (`--admin-email`, `--admin-password`, `--admin-name`):
-    the credentials are appended to the env file for the first boot and removed again once
-    the API is healthy. Without `--admin-email`, create the owner on the first-run setup screen.
+12. Set the first owner login. In an interactive terminal (not `--non-interactive`) the
+    installer prompts for the admin email and a hidden password (min 12 chars, entered twice);
+    leave the email prompt blank to skip seeding and create the owner on the first-run setup
+    screen instead. Scripted installs can pass `--admin-email` / `--admin-password` /
+    `--admin-name` (without `--admin-password` a random one is generated and printed once in
+    the summary). Seeded credentials are appended to the env file for the first boot and
+    removed again once the API is healthy.
 13. Run migrations, start `lowkey-api`, wait for `/api/v1/healthz`, start `lowkey-web`, restart `caddy`.
 14. Configure UFW (unless `--skip-firewall`): allow SSH (current port), 80, 443, 443/udp and
     8443/tcp (the script reminds you to restrict 8443 to your worker nodes).
