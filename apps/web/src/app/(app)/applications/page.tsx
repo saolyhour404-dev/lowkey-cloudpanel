@@ -31,6 +31,7 @@ import {
 import type { ApplicationListItem, ProjectWithStats } from "@lowkey/types";
 import { ApplicationForm, type ApplicationPayload } from "@/components/application-form";
 import { ConfirmDialog, EmptyState, ErrorState, PageHeader, RelativeTime, StatusBadge, TableSkeleton } from "@/components/shared";
+import { RuntimeIcon } from "@/components/runtime-icon";
 import { apiDelete, apiGet, apiPost, errorMessage, qs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { useUIStore } from "@/stores/ui-store";
@@ -239,9 +240,12 @@ function ApplicationsContent() {
                     </td>
                     <td className="hidden max-w-[240px] px-3 py-3 lg:table-cell">
                       <div className="truncate font-mono text-[12px] text-muted-foreground">{sourceLabel(a)}</div>
-                      <div className="mt-0.5 text-[11px] text-muted-foreground">
-                        {a.build_method === "auto" ? "auto build" : a.build_method}
-                        {a.runtime ? ` · ${a.runtime}` : ""}
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <RuntimeIcon runtime={a.runtime} text={a.runtime ?? a.build_method} size={11} />
+                        <span className="truncate">
+                          {a.build_method === "auto" ? "auto build" : a.build_method}
+                          {a.runtime ? ` · ${a.runtime}` : ""}
+                        </span>
                       </div>
                     </td>
                     <td className="hidden px-3 py-3 md:table-cell">

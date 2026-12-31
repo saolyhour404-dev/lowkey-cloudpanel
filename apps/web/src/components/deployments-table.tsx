@@ -25,6 +25,7 @@ import {
 } from "@lowkey/ui";
 import type { Deployment, DeploymentDetail } from "@lowkey/types";
 import { ConfirmDialog, EmptyState, ErrorState, RelativeTime, StatusBadge, TableSkeleton } from "@/components/shared";
+import { RuntimeIcon } from "@/components/runtime-icon";
 import { apiGet, apiPost, errorMessage, qs } from "@/lib/api";
 import { triggerLabel } from "@/lib/format";
 import { useTopic } from "@/lib/realtime";
@@ -381,7 +382,10 @@ export function DeploymentsTable({
                 </div>
                 <div className="rounded-lg border border-border bg-background/40 p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Runtime</div>
-                  <div className="mt-1">{selected.runtime_detected ?? "—"}</div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <RuntimeIcon text={selected.runtime_detected} size={12} />
+                    <span className="truncate">{selected.runtime_detected ?? "—"}</span>
+                  </div>
                 </div>
                 <div className="rounded-lg border border-border bg-background/40 p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-muted-foreground">Node</div>

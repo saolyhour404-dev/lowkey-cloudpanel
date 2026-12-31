@@ -24,6 +24,7 @@ import {
 } from "@lowkey/ui";
 import type { Application, BuildMethod, Environment, ExtensionInfo, ProjectWithStats, Registry, RuntimeInfo, SourceType } from "@lowkey/types";
 import { ExtensionPaths } from "@/components/extension-paths";
+import { RuntimeIcon } from "@/components/runtime-icon";
 import { FormError } from "@/components/shared";
 import { ApiError, apiGet, qs } from "@/lib/api";
 
@@ -723,7 +724,10 @@ export function ApplicationForm({
                       <SelectItem value="auto">Auto-detect from source files</SelectItem>
                       {(catalog?.runtimes ?? []).map((r) => (
                         <SelectItem key={r.key} value={r.key}>
-                          {r.label}
+                          <span className="flex items-center gap-2">
+                            <RuntimeIcon runtime={r.key} size={13} />
+                            <span>{r.label}</span>
+                          </span>
                         </SelectItem>
                       ))}
                     </SelectContent>

@@ -10,6 +10,7 @@ import { DeploymentsTable } from "@/components/deployments-table";
 import { CodeBlock } from "@/components/code-block";
 import { LavalinkConnectCard } from "@/components/application/lavalink-connect";
 import { ExtensionPaths } from "@/components/extension-paths";
+import { RuntimeIcon } from "@/components/runtime-icon";
 import { InfoRow } from "@/components/shared";
 import { apiGet, apiPost, apiUpload, errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -221,8 +222,11 @@ export function OverviewTab({ detail, can, onEditConfig, refresh }: TabProps) {
             <InfoRow label="Last deployed">{app.last_deployed_at ? timeAgo(app.last_deployed_at) : "Never"}</InfoRow>
             {dep ? (
               <InfoRow label="Last build">
-                <span className="capitalize">{(dep.build_method_used ?? app.build_method).replace("_", " ")}</span>
-                {dep.runtime_detected ? <span className="text-muted-foreground"> · {dep.runtime_detected}</span> : null}
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <RuntimeIcon runtime={app.runtime} text={dep.runtime_detected} size={12} />
+                  <span className="capitalize">{(dep.build_method_used ?? app.build_method).replace("_", " ")}</span>
+                  {dep.runtime_detected ? <span className="truncate text-muted-foreground"> · {dep.runtime_detected}</span> : null}
+                </span>
               </InfoRow>
             ) : null}
             <div className="flex flex-wrap gap-2 pt-3">

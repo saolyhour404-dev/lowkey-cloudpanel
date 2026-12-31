@@ -45,6 +45,7 @@ import {
 } from "@lowkey/ui";
 import type { Node, ProjectWithStats, RuntimeInfo, TemplateInfo } from "@lowkey/types";
 import { EmptyState, ErrorState, FormError, LoadingState, PageHeader } from "@/components/shared";
+import { RuntimeIcon } from "@/components/runtime-icon";
 import { apiGet, apiPost, errorMessage } from "@/lib/api";
 
 const ICONS: Record<string, LucideIcon> = {
@@ -272,7 +273,12 @@ export default function TemplatesPage() {
                       <Badge variant="outline">{t.source_type === "image" ? `${t.docker_image?.split("/").pop()}:${t.docker_tag}` : "Git + buildpack"}</Badge>
                       {t.volume_mount ? <Badge variant="outline">persistent volume</Badge> : null}
                       {t.secret_env?.length ? <Badge variant="outline">auto password</Badge> : null}
-                      {t.runtime ? <Badge variant="outline">{t.runtime} {t.runtime_version}</Badge> : null}
+                      {t.runtime ? (
+                        <Badge variant="outline" className="gap-1.5">
+                          <RuntimeIcon runtime={t.runtime} size={10} />
+                          {t.runtime} {t.runtime_version}
+                        </Badge>
+                      ) : null}
                     </div>
                     <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-4">
                       <div className="flex flex-wrap gap-1">
@@ -309,7 +315,12 @@ export default function TemplatesPage() {
                   <tbody>
                     {(data?.runtimes ?? []).map((r) => (
                       <tr key={r.key} className="border-b border-border/50 last:border-0">
-                        <td className="px-4 py-2.5 font-medium">{r.label}</td>
+                        <td className="px-4 py-2.5 font-medium">
+                          <span className="flex items-center gap-2">
+                            <RuntimeIcon runtime={r.key} size={14} />
+                            {r.label}
+                          </span>
+                        </td>
                         <td className="px-3 py-2.5 font-mono text-[12px]">{r.default_version || "—"}</td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap gap-1">

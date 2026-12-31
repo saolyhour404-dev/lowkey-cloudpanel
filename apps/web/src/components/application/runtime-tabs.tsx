@@ -36,6 +36,7 @@ import { ExtensionPaths } from "@/components/extension-paths";
 import { LogViewer, type SnapshotLog } from "@/components/logs";
 import { TerminalSession } from "@/components/terminal";
 import { ConfirmDialog, EmptyState, InfoRow, RelativeTime, StatusBadge } from "@/components/shared";
+import { RuntimeIcon } from "@/components/runtime-icon";
 import { apiDelete, apiGet, apiPost, errorMessage } from "@/lib/api";
 import type { TabProps } from "@/lib/app-detail";
 
@@ -98,7 +99,12 @@ export function BuildTab({ detail, can, onEditConfig }: TabProps) {
                       </InfoRow>
                     ) : null}
                     <InfoRow label="Build method">{app.build_method.replace("_", " ")}</InfoRow>
-                    <InfoRow label="Runtime">{app.runtime ? `${app.runtime}${app.runtime_version ? " " + app.runtime_version : ""}` : "Auto-detect"}</InfoRow>
+                    <InfoRow label="Runtime">
+                      <span className="inline-flex items-center gap-1.5">
+                        <RuntimeIcon runtime={app.runtime} size={13} />
+                        {app.runtime ? `${app.runtime}${app.runtime_version ? " " + app.runtime_version : ""}` : "Auto-detect"}
+                      </span>
+                    </InfoRow>
                   </>
                 )}
                 <InfoRow label="Auto-deploy on push">{app.auto_deploy ? <Badge variant="success">Enabled</Badge> : <span className="text-muted-foreground">Disabled</span>}</InfoRow>
@@ -203,7 +209,10 @@ export function BuildTab({ detail, can, onEditConfig }: TabProps) {
             <div className="space-y-1.5">
               {(catalog?.runtimes ?? []).map((r) => (
                 <div key={r.key} className="flex items-start justify-between gap-3 rounded-md border border-border/60 px-2.5 py-1.5">
-                  <span className="text-[12.5px] font-medium">{r.label}</span>
+                  <span className="flex items-center gap-2 text-[12.5px] font-medium">
+                    <RuntimeIcon runtime={r.key} size={13} />
+                    {r.label}
+                  </span>
                   <span className="text-right font-mono text-[10.5px] leading-relaxed text-muted-foreground">{r.detection_files.join(" · ")}</span>
                 </div>
               ))}
