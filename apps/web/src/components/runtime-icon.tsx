@@ -67,6 +67,16 @@ export function runtimeIconSlug(runtime?: string | null, framework?: string | nu
   return null;
 }
 
+function RuntimeLogo({ slug, paths, size }: { slug: string | null; paths: readonly string[]; size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      {paths.map((d, i) => (
+        <path key={i} d={d} fill={(slug ? BRAND_COLORS[slug] : undefined) ?? "currentColor"} />
+      ))}
+    </svg>
+  );
+}
+
 export function RuntimeIcon({ runtime, framework, text, size = 14, className, title }: RuntimeIconProps) {
   const slug = runtimeIconSlug(runtime, framework, text);
   const paths = slug ? RUNTIME_ICON_PATHS[slug] : undefined;
@@ -94,11 +104,60 @@ export function RuntimeIcon({ runtime, framework, text, size = 14, className, ti
       aria-label={label}
       role="img"
     >
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        {paths.map((d, i) => (
-          <path key={i} d={d} fill={(slug ? BRAND_COLORS[slug] : undefined) ?? "currentColor"} />
-        ))}
-      </svg>
+      <RuntimeLogo slug={slug} paths={paths} size={size} />
+    </span>
+  );
+}
+
+export interface RuntimeAvatarProps {
+  /** Application name, used for initials when no runtime logo is known. */
+  name: string;
+  runtime?: string | null;
+  framework?: string | null;
+  text?: string | null;
+  /** Tile edge length in pixels. */
+  size?: number;
+  className?: string;
+  title?: string;
+}
+
+/**
+ * Application avatar tile: shows the runtime/framework brand logo when known
+ * and falls back to the app initials for unknown runtimes.
+ */
+export function RuntimeAvatar({ name, runtime, framework, text, size = 32, className, title }: RuntimeAvatarProps) {
+  const slug = runtimeIconSlug(runtime, framework, text);
+  const paths = slug ? RUNTIME_ICON_PATHS[slug] : undefined;
+  const label = title ?? `${name}${runtime ? ` (${runtime})` : ""}`;
+
+  if (!paths || paths.length === 0) {
+    return (
+      <span
+        className={cn(
+          "flex shrink-0 items-center justify-center rounded-lg border border-border bg-background/60 font-mono text-[11px] font-semibold text-primary",
+          className,
+        )}
+        style={{ width: size, height: size }}
+        title={label}
+        aria-label={label}
+      >
+        {name.slice(0, 2).toUpperCase()}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-lg border border-border bg-white shadow-sm dark:border-white/15",
+        className,
+      )}
+      style={{ width: size, height: size }}
+      title={label}
+      aria-label={label}
+      role="img"
+    >
+      <RuntimeLogo slug={slug} paths={paths} size={Math.round(size * 0.58)} />
     </span>
   );
 }

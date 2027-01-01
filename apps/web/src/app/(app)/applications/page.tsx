@@ -31,7 +31,7 @@ import {
 import type { ApplicationListItem, ProjectWithStats } from "@lowkey/types";
 import { ApplicationForm, type ApplicationPayload } from "@/components/application-form";
 import { ConfirmDialog, EmptyState, ErrorState, PageHeader, RelativeTime, StatusBadge, TableSkeleton } from "@/components/shared";
-import { RuntimeIcon } from "@/components/runtime-icon";
+import { RuntimeAvatar, RuntimeIcon } from "@/components/runtime-icon";
 import { apiDelete, apiGet, apiPost, errorMessage, qs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { useUIStore } from "@/stores/ui-store";
@@ -219,9 +219,7 @@ function ApplicationsContent() {
                   <tr key={a.id} className="border-b border-border/50 transition-colors last:border-0 hover:bg-muted/30">
                     <td className="px-4 py-3">
                       <Link href={`/applications/${a.id}`} className="group flex items-center gap-3">
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background/60 font-mono text-[11px] font-semibold text-primary">
-                          {a.name.slice(0, 2).toUpperCase()}
-                        </span>
+                        <RuntimeAvatar name={a.name} runtime={a.runtime} text={a.runtime ?? a.build_method} size={32} />
                         <span className="min-w-0">
                           <span className="block truncate font-medium group-hover:text-primary">{a.name}</span>
                           <span className="mt-0.5 block truncate text-[11.5px] text-muted-foreground">

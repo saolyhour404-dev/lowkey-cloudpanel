@@ -27,6 +27,7 @@ import {
 } from "@lowkey/ui";
 import type { ApplicationListItem, CronJob, DatabaseInstance, Environment, Project, Worker } from "@lowkey/types";
 import { ConfirmDialog, EmptyState, ErrorState, FormError, LoadingState, StatusBadge } from "@/components/shared";
+import { RuntimeAvatar } from "@/components/runtime-icon";
 import { apiDelete, apiGet, apiPatch, apiPost, errorMessage } from "@/lib/api";
 import { dbTypeLabel } from "@/lib/format";
 import { useUIStore } from "@/stores/ui-store";
@@ -186,9 +187,7 @@ export default function ProjectDetailPage() {
                 <div className="divide-y divide-border/60">
                   {applications.map((a) => (
                     <Link key={a.id} href={`/applications/${a.id}`} className="flex items-center gap-3 rounded-lg px-2.5 py-2.5 transition-colors hover:bg-accent/50">
-                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background/60 font-mono text-[10.5px] font-semibold text-primary">
-                        {a.name.slice(0, 2).toUpperCase()}
-                      </span>
+                      <RuntimeAvatar name={a.name} runtime={a.runtime} text={a.runtime ?? a.build_method} size={32} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13.5px] font-medium">{a.name}</span>
                         <span className="mt-0.5 block truncate text-[11.5px] text-muted-foreground">
